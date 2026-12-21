@@ -1303,20 +1303,49 @@ export class StadiumRenderer {
     const smoothRate = isMultiplayer ? 20 : 38;
     const tLerp = 1 - Math.exp(-smoothRate * dt);
 
-    // Ball update
+    // Ball update (with teleport snap on Kickoff/Set-Piece resets + true Quaternion rolling physics!)
     const b = snapshot.ball;
-    this.ballInterp.x = lerp(this.ballInterp.x, b.x, tLerp);
-    this.ballInterp.y = lerp(this.ballInterp.y, b.y, tLerp);
-    this.ballInterp.z = lerp(this.ballInterp.z, b.z, tLerp);
+    const ballJump = Math.hypot(b.x - this.ballInterp.x, b.z - this.ballInterp.z);
+    if (ballJump > 8.5) {
+      this.ballInterp.x = b.x;
+      this.ballInterp.y = b.y;
+      this.ballInterp.z = b.z;
+      this.ballTrailPoints = [];
+    } else {
+      this.ballInterp.x = lerp(this.ballInterp.x, b.x, tLerp);
+      this.ballInterp.y = lerp(this.ballInterp.y, b.y, tLerp);
+      this.ballInterp.z = lerp(this.ballInterp.z, b.z, tLerp);
+    }
 
     this.ballMesh.position.set(this.ballInterp.x, this.ballInterp.y, this.ballInterp.z);
-    this.ballMesh.rotation.z -= b.vx * dt * 2.2;
-    this.ballMesh.rotation.x += b.vz * dt * 2.2;
-    this.ballMesh.rotation.y += b.spinY * dt * 1.8;
 
-    const shadowScale = Math.max(0.42, 1.0 - (this.ballInterp.y - 0.24) * 0.08);
+    // True World-Space Quaternion Rolling + Airborne 3D Spin (Zero Euler wobble!)
+    const hSpeed = Math.hypot(b.vx, b.vz);
+    const onGround = this.ballInterp.y <= 0.30;
+    const tmpAxis = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    if (onGround && hSpeed > 0.05) {
+      // Physical no-slip rolling axis = up x velocity = (vz, 0, -vx) normalized, angle = (hSpeed / R) * dt
+      tmpAxis.set(b.vz / hSpeed, 0, -b.vx / hSpeed);
+      tmpQuat.setFromAxisAngle(tmpAxis, (hSpeed / 0.26) * dt);
+      this.ballMesh.quaternion.premultiply(tmpQuat);
+    } else if (!onGround) {
+      if (hSpeed > 0.2 && Math.abs(b.spinX || 0) > 0.05) {
+        tmpAxis.set(b.vz / hSpeed, 0, -b.vx / hSpeed);
+        tmpQuat.setFromAxisAngle(tmpAxis, (b.spinX || 0) * dt);
+        this.ballMesh.quaternion.premultiply(tmpQuat);
+      }
+      if (Math.abs(b.spinY || 0) > 0.05) {
+        tmpAxis.set(0, 1, 0);
+        tmpQuat.setFromAxisAngle(tmpAxis, (b.spinY || 0) * dt);
+        this.ballMesh.quaternion.premultiply(tmpQuat);
+      }
+    }
+
+    const shadowScale = Math.max(0.35, 1.0 - (this.ballInterp.y - 0.24) * 0.075);
     this.ballShadow.position.set(this.ballInterp.x, 0.02, this.ballInterp.z);
     this.ballShadow.scale.set(shadowScale, shadowScale, 1);
+    this.ballShadow.material.opacity = Math.max(0.10, 0.44 - (this.ballInterp.y - 0.24) * 0.035);
 
     const ballSpeed = Math.hypot(b.vx, b.vz);
     if (ballSpeed > 18 && b.ownerId === null) {
@@ -1355,9 +1384,17 @@ export class StadiumRenderer {
       const entry = this.playerMeshes.get(p.id);
       if (!entry) continue;
 
-      entry.interp.x = lerp(entry.interp.x, p.x, tLerp);
-      entry.interp.z = lerp(entry.interp.z, p.z, tLerp);
-      entry.interp.facing = lerpAngle(entry.interp.facing, p.facing, tLerp);
+      const pJump = Math.hypot(p.x - entry.interp.x, p.z - entry.interp.z);
+      if (pJump > 6.5) {
+        // Snap cleanly on Kickoff / Corner / Goal-Kick resets (no sliding across stadium!)
+        entry.interp.x = p.x;
+        entry.interp.z = p.z;
+        entry.interp.facing = p.facing;
+      } else {
+        entry.interp.x = lerp(entry.interp.x, p.x, tLerp);
+        entry.interp.z = lerp(entry.interp.z, p.z, tLerp);
+        entry.interp.facing = lerpAngle(entry.interp.facing, p.facing, tLerp);
+      }
 
       entry.root.position.set(entry.interp.x, 0, entry.interp.z);
       entry.root.rotation.y = Math.PI / 2 - entry.interp.facing;

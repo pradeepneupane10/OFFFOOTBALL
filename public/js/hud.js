@@ -28,6 +28,7 @@ export class BroadcastHUD {
     this.radarCtx = this.radarCanvas.getContext('2d');
     this.radarWrap = document.querySelector('.radar-wrap');
     this.keyHintEl = document.querySelector('.hud-key-hint');
+    this.playerCardEl = document.querySelector('.player-card');
     this.camBtnEl = document.getElementById('btn-hud-cam');
 
     // Penalty Shootout dedicated HUD elements
@@ -101,6 +102,7 @@ export class BroadcastHUD {
     this.penPanel.classList.toggle('hidden', !isPen);
     if (this.radarWrap) this.radarWrap.classList.toggle('hidden', isPen);
     if (this.keyHintEl) this.keyHintEl.classList.toggle('hidden', isPen);
+    if (this.playerCardEl) this.playerCardEl.classList.toggle('hidden', isPen);
     if (this.camBtnEl) this.camBtnEl.classList.toggle('hidden', isPen);
 
     if (isPen) {

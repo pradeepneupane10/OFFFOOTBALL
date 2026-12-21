@@ -1,12 +1,15 @@
 import { sanitizeTeam, PLAY_STYLES, CELEBRATION_LABELS } from './presets.js';
+import {
+  PHYS,
+  clamp,
+  safeNum,
+  sanitizeBallState,
+  stepBallSubstepped,
+  solveBallisticShotToPlane,
+} from './BallPhysics.js';
 
-const GRAVITY = 19.5;
-const AIR_DRAG = 0.22;
-const MAGNUS_COEFF = 0.36;
-const BALL_RADIUS = 0.24;
-const POST_RADIUS = 0.13;
+const BALL_RADIUS = PHYS.BALL_RADIUS;
 
-// Standard full-size stadium pitch & goal dimensions for cinematic penalties
 const PITCH_CFG = {
   length: 104,
   width: 66,
@@ -18,9 +21,9 @@ const PITCH_CFG = {
   centerRadius: 9.15,
 };
 
-const GOAL_X = PITCH_CFG.length * 0.5;       // +52m (right goal)
-const SPOT_X = GOAL_X - 11.2;                // Official 11m penalty spot (+40.8m)
-const GK_LINE_X = GOAL_X - 0.55;             // GK starts right on goal line (+51.45m)
+const GOAL_X = PITCH_CFG.length * 0.5;       // +52m
+const SPOT_X = GOAL_X - 11.2;                // +40.8m (official 11m penalty spot)
+const GK_LINE_X = GOAL_X - 0.55;             // +51.45m
 
 const DIFF_AI = {
   easy:   { gkReadChance: 0.24, gkDiveSpeed: 7.2, kickAcc: 0.72 },
@@ -28,12 +31,7 @@ const DIFF_AI = {
   pro:    { gkReadChance: 0.58, gkDiveSpeed: 9.8, kickAcc: 0.94 },
 };
 
-function clamp(v, min, max) {
-  return v < min ? min : v > max ? max : v;
-}
-
 function buildKickerOrder(team) {
-  // Put FWDs first, then MIDs, then DEFs, then GK last — just like real shootouts!
   const orderWeight = { FWD: 0, MID: 1, DEF: 2, GK: 3 };
   return team.roster
     .map((p, idx) => ({ ...p, rosterIdx: idx }))
@@ -58,65 +56,52 @@ export class PenaltyEngine {
       buildKickerOrder(this.teams[1]),
     ];
 
-    // Shootout match tracking
     this.score = [0, 0];
     this.kicksTaken = [0, 0];
-    this.history = [[], []]; // each item: { result: 'goal'|'save'|'miss', scorerName, number }
+    this.history = [[], []];
     this.round = 1;
-    this.kickingTeam = 0;    // alternates 0 -> 1 -> 0 -> 1 ...
+    this.kickingTeam = 0;
     this.suddenDeath = false;
-    this.winner = null;      // null | 0 | 1
+    this.winner = null;
 
-    // Turn state machine: 'AIMING' -> 'RUNUP' -> 'FLIGHT' -> 'RESULT' -> next kick or 'FULLTIME'
     this.phase = 'AIMING';
-    this.phaseTimer = 9.0;   // 9s aim clock so friends keep pace lively
+    this.phaseTimer = 10.0;
     this.paused = false;
     this.simTime = 0;
 
-    // Secret Kicker Aim & Power (sanitized per player in getSnapshotForTeam!)
-    this.aimZ = 0;           // -goalHalfW*1.12 .. +goalHalfW*1.12 (Note: in behind-kicker camera looking +X, Left is -Z and Right is +Z!)
-    this.aimY = 1.15;        // 0.28 .. goalHeight*1.12
+    this.aimZ = 0;
+    this.aimY = 1.15;
     this.chargeActive = false;
     this.chargeTime = 0;
     this.chosenPower = 0.65;
     this.chosenFinesse = false;
     this.isPanenka = false;
 
-    // Secret Goalkeeper Dive Choice (-1 left/-Z, 0 center, +1 right/+Z; height 0 low, 1 high)
-    this.gkAimSide = 0;      // -1 | 0 | 1
-    this.gkAimHigh = 0;      // 0 | 1
+    this.gkAimSide = 0;
+    this.gkAimHigh = 0;
     this.gkLocked = false;
     this.gkDiveActive = false;
 
-    // AI timers
     this.aiKickDelay = 1.8;
     this.aiDecidedGk = false;
 
-    // Result banner info
     this.lastOutcome = null;
     this.lastGoalInfo = null;
     this.events = [];
     this.eventSeq = 1;
 
-    // Stats (keeps compatibility with full-time modal!)
     this.stats = {
       possessionTicks: [1, 1],
       shots: [0, 0],
       shotsOnTarget: [0, 0],
       passes: [0, 0],
-      tackles: [0, 0], // we'll store GK Saves in tackles slot or dedicated penalty stats
+      tackles: [0, 0],
       saves: [0, 0],
       misses: [0, 0],
     };
 
-    // Per-team inputs
     this.inputs = [this._emptyInput(), this._emptyInput()];
-    this.prevBtns = [
-      { shoot: false, pass: false },
-      { shoot: false, pass: false },
-    ];
 
-    // Ball
     this.ball = {
       x: SPOT_X,
       y: BALL_RADIUS,
@@ -126,10 +111,12 @@ export class PenaltyEngine {
       vz: 0,
       spinX: 0,
       spinY: 0,
+      spinZ: 0,
       ownerId: null,
       netRipple: 0,
       resolved: false,
       hitPost: false,
+      postPart: null,
     };
 
     this.players = [];
@@ -160,8 +147,8 @@ export class PenaltyEngine {
   setTeamInput(teamId, input) {
     if (!input || (teamId !== 0 && teamId !== 1)) return;
     const dst = this.inputs[teamId];
-    dst.mx = clamp(Number(input.mx) || 0, -1, 1);
-    dst.mz = clamp(Number(input.mz) || 0, -1, 1);
+    dst.mx = clamp(safeNum(Number(input.mx), 0), -1, 1);
+    dst.mz = clamp(safeNum(Number(input.mz), 0), -1, 1);
     dst.sprint = Boolean(input.sprint);
     dst.finesse = Boolean(input.finesse);
     dst.passBtn = Boolean(input.passBtn);
@@ -206,7 +193,6 @@ export class PenaltyEngine {
     this.aiDecidedGk = false;
     this.aiKickDelay = 1.35 + Math.random() * 1.1;
 
-    // Reset ball cleanly on the penalty spot
     this.ball.x = SPOT_X;
     this.ball.y = BALL_RADIUS;
     this.ball.z = 0;
@@ -215,12 +201,13 @@ export class PenaltyEngine {
     this.ball.vz = 0;
     this.ball.spinX = 0;
     this.ball.spinY = 0;
+    this.ball.spinZ = 0;
     this.ball.ownerId = null;
     this.ball.netRipple = 0;
     this.ball.resolved = false;
     this.ball.hitPost = false;
+    this.ball.postPart = null;
 
-    // Build active Kicker, active Goalkeeper, and teammates watching dramatically from the center circle!
     this.players = [];
 
     this.kickerPlayer = {
@@ -277,7 +264,7 @@ export class PenaltyEngine {
       z: 0,
       vx: 0,
       vz: 0,
-      facing: Math.PI, // facing the penalty spot (-X)
+      facing: Math.PI,
       stamina: 1.0,
       animState: 'idle',
       animTimer: 0,
@@ -287,7 +274,6 @@ export class PenaltyEngine {
     };
     this.players.push(this.gkPlayer);
 
-    // Add 4 teammates per side standing watching near the halfway line for authentic stadium atmosphere
     for (let t = 0; t < 2; t++) {
       let placed = 0;
       for (let i = 0; i < this.teams[t].roster.length && placed < 4; i++) {
@@ -333,7 +319,7 @@ export class PenaltyEngine {
 
   step(dt) {
     if (this.paused || this.phase === 'FULLTIME') return;
-    dt = Math.min(dt, 0.05);
+    dt = clamp(safeNum(dt, 1 / 60), 0.0001, 0.05);
     this.simTime += dt;
 
     const kTeam = this.kickingTeam;
@@ -345,30 +331,18 @@ export class PenaltyEngine {
       this.ball.netRipple = Math.max(0, this.ball.netRipple - dt * 1.4);
     }
 
-    // === 1. AIMING PHASE ===
     if (this.phase === 'AIMING') {
       this.phaseTimer -= dt;
 
-      // Update Kicker controls (Human or AI)
       if (this.humanTeams.has(kTeam)) {
-        // Behind-the-kicker camera looking toward +X:
-        // Left key (mx < 0) -> aim LEFT on screen (-Z)
-        // Right key (mx > 0) -> aim RIGHT on screen (+Z)
-        // Up key (mz < 0) -> aim HIGHER (+Y)
-        // Down key (mz > 0) -> aim LOWER (-Y)
         const aimSpeedZ = 5.4;
         const aimSpeedY = 2.6;
-        const maxZ = PITCH_CFG.goalWidth * 0.5 * 1.14;
-        const maxY = PITCH_CFG.goalHeight * 1.12;
+        const maxZ = PITCH_CFG.goalWidth * 0.5 * 1.12;
+        const maxY = PITCH_CFG.goalHeight * 1.10;
+        const scale = this.chargeActive ? 0.45 : 1.0;
 
-        if (!this.chargeActive) {
-          this.aimZ = clamp(this.aimZ + kInp.mx * aimSpeedZ * dt, -maxZ, maxZ);
-          this.aimY = clamp(this.aimY - kInp.mz * aimSpeedY * dt, 0.25, maxY);
-        } else {
-          // Allow subtle fine-tuning while charging!
-          this.aimZ = clamp(this.aimZ + kInp.mx * aimSpeedZ * 0.45 * dt, -maxZ, maxZ);
-          this.aimY = clamp(this.aimY - kInp.mz * aimSpeedY * 0.45 * dt, 0.25, maxY);
-        }
+        this.aimZ = clamp(this.aimZ + kInp.mx * aimSpeedZ * scale * dt, -maxZ, maxZ);
+        this.aimY = clamp(this.aimY - kInp.mz * aimSpeedY * scale * dt, 0.25, maxY);
 
         const shootHeld = kInp.shootBtn || kInp.passBtn;
         if (shootHeld) {
@@ -379,97 +353,89 @@ export class PenaltyEngine {
           this._beginRunup(clamp(this.chargeTime, 0.14, 1.0), this.chosenFinesse);
         }
 
-        // Auto-kick if aim clock hits 0
         if (this.phase === 'AIMING' && this.phaseTimer <= 0) {
           this._beginRunup(0.62, false);
         }
       } else {
-        // AI Kicker waits naturally, picks a smart corner, then runs up!
         this.aiKickDelay -= dt;
         if (this.aiKickDelay <= 0) {
           const halfW = PITCH_CFG.goalWidth * 0.5;
           const sidePick = Math.random();
           this.aimZ =
             sidePick < 0.42
-              ? -(halfW * (0.45 + Math.random() * 0.48))
+              ? -(halfW * (0.45 + Math.random() * 0.46))
               : sidePick < 0.84
-              ? halfW * (0.45 + Math.random() * 0.48)
-              : (Math.random() - 0.5) * 1.2;
-          this.aimY = Math.random() < 0.52 ? 0.45 + Math.random() * 0.65 : 1.45 + Math.random() * 0.9;
-          const aiPower = 0.52 + Math.random() * 0.36;
+              ? halfW * (0.45 + Math.random() * 0.46)
+              : (Math.random() - 0.5) * 1.1;
+          this.aimY = Math.random() < 0.52 ? 0.45 + Math.random() * 0.65 : 1.45 + Math.random() * 0.85;
+          const aiPower = 0.52 + Math.random() * 0.34;
           this._beginRunup(aiPower, Math.random() < 0.3);
         }
       }
 
-      // Update Goalkeeper dive selection (Human can adjust during AIMING & RUNUP!)
       this._updateGkSelection(gTeam, gInp, dt);
       return;
     }
 
-    // === 2. RUNUP PHASE (0.52s dramatic approach to the spot!) ===
     if (this.phase === 'RUNUP') {
       this.phaseTimer -= dt;
       this._updateGkSelection(gTeam, gInp, dt);
 
       const kp = this.kickerPlayer;
-      const targetX = SPOT_X - 0.58;
-      const targetZ = -0.15;
+      const targetX = SPOT_X - 0.62;
+      const targetZ = -0.14;
       const dx = targetX - kp.x;
       const dz = targetZ - kp.z;
       const d = Math.hypot(dx, dz) || 1;
       const spd = 7.4;
-      kp.vx = (dx / d) * Math.min(spd, d * 8);
-      kp.vz = (dz / d) * Math.min(spd, d * 8);
-      kp.x += kp.vx * dt;
-      kp.z += kp.vz * dt;
+      const stepDist = Math.min(d, Math.min(spd, d * 8) * dt);
+      kp.vx = (dx / d) * (stepDist / dt);
+      kp.vz = (dz / d) * (stepDist / dt);
+      kp.x = Math.min(targetX, kp.x + (dx / d) * stepDist);
+      kp.z += (dz / d) * stepDist;
       kp.facing = Math.atan2(targetZ - kp.z, targetX - kp.x);
       kp.animState = 'jog';
       kp.animTimer += dt * 10;
 
-      // Subtle GK anticipation sway on the line
       this.gkPlayer.animTimer += dt * 4;
 
-      if (this.phaseTimer <= 0 || d < 0.35) {
+      if (this.phaseTimer <= 0 || d < 0.32) {
         this._strikePenalty();
       }
       return;
     }
 
-    // === 3. FLIGHT PHASE (Ball rockets toward goal & GK dives!) ===
     if (this.phase === 'FLIGHT') {
       this.phaseTimer -= dt;
-      this.kickerPlayer.vx *= 0.86;
-      this.kickerPlayer.vz *= 0.86;
+      const kDamp = Math.exp(-9 * dt);
+      this.kickerPlayer.vx *= kDamp;
+      this.kickerPlayer.vz *= kDamp;
       if (this.phaseTimer < 1.55) {
         this.kickerPlayer.animState = 'idle';
       }
 
-      // Allow last-millisecond human GK dive trigger if they didn't lock early!
       if (!this.gkDiveActive) {
         this._launchGkDive();
       }
 
-      // Move diving GK along the goal line
       const gk = this.gkPlayer;
       if (gk.animState === 'dive') {
-        gk.z = clamp(gk.z + gk.vz * dt, -(PITCH_CFG.goalWidth * 0.5 + 0.6), PITCH_CFG.goalWidth * 0.5 + 0.6);
-        gk.vz *= Math.pow(0.28, dt);
+        const maxZ = PITCH_CFG.goalWidth * 0.5 - 0.25;
+        gk.z = clamp(gk.z + gk.vz * dt, -maxZ, maxZ);
+        gk.vz *= Math.exp(-2.8 * dt);
       }
 
-      // Integrate 3D ball physics + Magnus curve
-      this._stepPenaltyBall(dt);
+      this._stepPenaltyBallSubstepped(dt, false);
 
-      // Safety resolution if ball slowed down in box after save/post
       if (!this.ball.resolved && this.phaseTimer <= 0) {
-        this._resolveOutcome('miss', 'Wide of the target!');
+        this._resolveOutcome('miss', this.ball.hitPost ? (this.ball.postPart === 'crossbar' ? 'OFF THE CROSSBAR!' : 'OFF THE POST!') : 'WIDE OF THE TARGET!');
       }
       return;
     }
 
-    // === 4. RESULT PHASE (Celebration / Save reaction before next kick!) ===
     if (this.phase === 'RESULT') {
       this.phaseTimer -= dt;
-      this._stepPenaltyBall(dt, true);
+      this._stepPenaltyBallSubstepped(dt, true);
 
       if (this.lastOutcome === 'goal') {
         if (this.kickerPlayer.animState !== 'celebrate') {
@@ -477,7 +443,6 @@ export class PenaltyEngine {
           this.kickerPlayer.animTimer = 0;
         }
         this.kickerPlayer.animTimer += dt;
-        // Turn toward camera slightly for iconic celebration showcase!
         this.kickerPlayer.facing = Math.PI * 0.85;
       } else {
         this.kickerPlayer.animState = 'idle';
@@ -492,17 +457,6 @@ export class PenaltyEngine {
   _updateGkSelection(gTeam, gInp, dt) {
     const gk = this.gkPlayer;
     if (this.humanTeams.has(gTeam)) {
-      if (gInp.mx < -0.25) this.gkAimSide = -1;
-      else if (gInp.mx > 0.25) this.gkAimSide = 1;
-      else if (Math.abs(gInp.mx) <= 0.15 && (gInp.passBtn || gInp.shootBtn)) {
-        // Keep current side if pressing action button with neutral stick
-      } else if (!this.gkLocked && Math.abs(gInp.mx) < 0.1) {
-        // Gentle return to center only if not locked yet? Better: sticky left/center/right using explicit keys!
-        // Let's keep sticky selection unless pressing opposite or Up/Down neutral!
-      }
-
-      // Make keyboard GK selection super intuitive:
-      // Hold Left/A = Left, Hold Right/D = Right, Release both (unless locked with Space/J) = Center!
       if (!this.gkLocked) {
         if (gInp.mx < -0.25) this.gkAimSide = -1;
         else if (gInp.mx > 0.25) this.gkAimSide = 1;
@@ -515,14 +469,12 @@ export class PenaltyEngine {
           this.gkLocked = true;
         }
       }
-
-      // Subtle authentic GK step on the line (capped small so kicker doesn't get a huge giveaway!)
       const previewZ = this.gkAimSide * 0.42;
-      gk.z += (previewZ - gk.z) * Math.min(1, 6 * dt);
+      gk.z += (previewZ - gk.z) * (1 - Math.exp(-6 * dt));
     } else if (!this.aiDecidedGk && this.phase === 'RUNUP') {
-      // Fair AI GK guess: sometimes reads the kick, otherwise guesses left/right/center naturally
       this.aiDecidedGk = true;
-      if (Math.random() < this.diff.gkReadChance) {
+      const gkStyleBonus = gk.style === 'sweeper_keeper' ? 0.05 : 0;
+      if (Math.random() < this.diff.gkReadChance + gkStyleBonus) {
         this.gkAimSide = this.aimZ < -0.8 ? -1 : this.aimZ > 0.8 ? 1 : 0;
         this.gkAimHigh = this.aimY > 1.35 ? 1 : 0;
       } else {
@@ -545,52 +497,55 @@ export class PenaltyEngine {
 
   _strikePenalty() {
     this.phase = 'FLIGHT';
-    this.phaseTimer = 1.85;
+    this.phaseTimer = 2.0;
 
     const kp = this.kickerPlayer;
     const power = this.chosenPower;
     const finesse = this.chosenFinesse;
     const isPanenka = this.isPanenka;
 
-    // Slight realism variance (higher shoot rating = tighter precision; overcharge > 0.91 adds height risk!)
-    const errScale = (1 - kp.shoot / 108) * (0.45 + power * 0.9);
-    const jitterZ = (Math.random() - 0.5) * errScale * 1.4;
+    // Slight authentic accuracy variance; overcharging past 91% risks hitting crossbar or going over!
+    const errScale = (1 - kp.shoot / 108) * (0.4 + power * 0.85);
+    const jitterZ = (Math.random() - 0.5) * errScale * 1.25;
     let targetZ = this.aimZ + jitterZ;
-    let targetY = this.aimY + (Math.random() - 0.5) * errScale * 0.55;
+    let targetY = clamp(this.aimY + (Math.random() - 0.5) * errScale * 0.45, BALL_RADIUS + 0.05, PITCH_CFG.goalHeight * 1.35);
     if (power > 0.91) {
-      targetY += (power - 0.91) * 7.8; // overcharged shots can rocket over the bar!
+      targetY += (power - 0.91) * 7.2;
     }
 
-    // Finesse spin bends the ball into the corner (boosted by flair/low_gravity play style!)
     const st = PLAY_STYLES[kp.style] || PLAY_STYLES.power_athlete;
     let spinY = 0;
-    if (finesse && !isPanenka) {
-      const curveSign = targetZ >= 0 ? -1 : 1;
-      spinY = curveSign * (11.0 + power * 6.5) * st.curveMult;
-      targetZ -= curveSign * (1.15 * st.curveMult);
+    let spinX = 0;
+    if (isPanenka) {
+      spinX = -14.0; // authentic backspin float!
+      targetY = clamp(targetY, 1.05, PITCH_CFG.goalHeight - 0.35);
+    } else if (finesse) {
+      const cornerSign = targetZ >= 0 ? 1 : -1;
+      spinY = cornerSign * (15.5 + power * 8.0) * st.curveMult;
+      spinX = 6.5 * power;
+    } else {
+      spinX = 10.5 * power; // crisp dipping topspin
     }
 
-    const dx = GOAL_X - this.ball.x;
-    const dz = targetZ - this.ball.z;
-    const horizDist = Math.hypot(dx, dz) || 1;
+    const speed = isPanenka ? 12.6 : clamp((19.0 + power * 15.8) * st.shotPowerMult, 18.0, 39.0);
 
-    const speed = isPanenka ? 12.2 : (18.5 + power * 15.8) * st.shotPowerMult;
-    const flightTime = horizDist / speed;
+    // Exact iterative aerodynamic ballistic solver (drag + gravity + 3D Magnus!) so Sweet-Spot hits Aim Reticle!
+    const solved = solveBallisticShotToPlane(
+      this.ball.x, this.ball.y, this.ball.z,
+      GOAL_X, targetY, targetZ,
+      speed, spinX, spinY
+    );
 
-    // Solve exact initial vy so ball arrives at targetY at the goal line (accounting for gravity!)
-    const dy = targetY - this.ball.y;
-    const vy = isPanenka
-      ? (dy + 0.5 * GRAVITY * flightTime * flightTime) / flightTime + 1.4
-      : (dy + 0.5 * GRAVITY * flightTime * flightTime) / flightTime;
-
-    this.ball.vx = (dx / horizDist) * speed;
-    this.ball.vz = (dz / horizDist) * speed;
-    this.ball.vy = clamp(vy, 0.5, 13.5);
+    this.ball.vx = solved.vx;
+    this.ball.vy = solved.vy;
+    this.ball.vz = solved.vz;
+    this.ball.spinX = spinX;
     this.ball.spinY = spinY;
-    this.ball.spinX = isPanenka ? 8 : -5 * power;
+    this.ball.spinZ = 0;
+    sanitizeBallState(this.ball);
 
     kp.animState = 'kick';
-    kp.facing = Math.atan2(dz, dx);
+    kp.facing = Math.atan2(solved.vz, solved.vx);
 
     this.stats.shots[this.kickingTeam]++;
     if (Math.abs(targetZ) < PITCH_CFG.goalWidth * 0.5 && targetY < PITCH_CFG.goalHeight) {
@@ -606,7 +561,6 @@ export class PenaltyEngine {
     const gk = this.gkPlayer;
 
     if (this.gkAimSide === 0) {
-      // Stay standing center (blocks Panenkas & down-the-middle blasts!)
       gk.animState = 'idle';
       gk.vz = 0;
       gk.diveDirZ = 0;
@@ -615,133 +569,116 @@ export class PenaltyEngine {
       gk.animState = 'dive';
       gk.diveDirZ = this.gkAimSide;
       gk.diveDirY = this.gkAimHigh ? 0.85 : 0.18;
-      // Compute crisp dive speed toward the chosen corner!
-      const diveSpd = this.humanTeams.has(gk.team) ? 9.4 : this.diff.gkDiveSpeed;
+      const diveSpd = this.humanTeams.has(gk.team) ? 9.5 : this.diff.gkDiveSpeed;
       gk.vz = this.gkAimSide * diveSpd;
     }
   }
 
-  _stepPenaltyBall(dt, postResolved = false) {
+  _stepPenaltyBallSubstepped(dt, postResolved = false) {
     const b = this.ball;
-    const drag = Math.exp(-AIR_DRAG * dt);
-    const magAx = b.spinY * b.vz * MAGNUS_COEFF;
-    const magAz = -b.spinY * b.vx * MAGNUS_COEFF;
-    b.vx = (b.vx + magAx * dt) * drag;
-    b.vz = (b.vz + magAz * dt) * drag;
-    b.vy -= GRAVITY * dt;
-    b.spinY *= Math.exp(-0.7 * dt);
-
-    b.x += b.vx * dt;
-    b.y += b.vy * dt;
-    b.z += b.vz * dt;
-
-    if (b.y < BALL_RADIUS) {
-      b.y = BALL_RADIUS;
-      if (Math.abs(b.vy) > 1.2) {
-        b.vy = -b.vy * 0.52;
-        b.vx *= 0.88;
-        b.vz *= 0.88;
-      } else {
-        b.vy = 0;
-        b.vx *= Math.pow(0.25, dt);
-        b.vz *= Math.pow(0.25, dt);
-      }
-    }
-
     const goalHalfW = PITCH_CFG.goalWidth * 0.5;
     const goalH = PITCH_CFG.goalHeight;
-    const backNetX = GOAL_X + PITCH_CFG.goalDepth - BALL_RADIUS;
+    let postEventThisStep = null;
 
-    // Inside goal net damping once scored!
-    if (postResolved) {
-      if (b.x > backNetX) {
-        b.x = backNetX;
-        b.vx = -Math.abs(b.vx) * 0.2;
-        b.netRipple = 1.0;
-      }
-      if (b.x > GOAL_X && Math.abs(b.z) > goalHalfW - BALL_RADIUS) {
-        b.z = Math.sign(b.z) * (goalHalfW - BALL_RADIUS);
-        b.vz = -b.vz * 0.25;
-        b.netRipple = 1.0;
-      }
-      if (b.x > GOAL_X && b.y > goalH - BALL_RADIUS) {
-        b.y = goalH - BALL_RADIUS;
-        b.vy = -Math.abs(b.vy) * 0.2;
-      }
-      return;
-    }
+    const events = stepBallSubstepped(
+      b,
+      dt,
+      PITCH_CFG,
+      { checkGoalFrame: true, inGoalNet: postResolved, singleGoalPosX: true },
+      (ball) => {
+        if (postResolved || ball.resolved) return false;
 
-    // 1. Check Goalkeeper Save right around the goal line!
-    if (!b.resolved && b.x >= GK_LINE_X - 0.85 && b.x <= GOAL_X + 0.25 && b.vx > 0) {
-      const gk = this.gkPlayer;
-      const dz = Math.abs(b.z - gk.z);
-      const reachZ = this.gkAimSide === 0 ? 1.15 : 1.52;
-      // Height reach: low dive covers 0..1.55m, high dive covers 0.85..2.58m, standing center covers 0..2.35m!
-      let inHeight = false;
-      if (this.gkAimSide === 0) {
-        inHeight = b.y <= 2.38;
-      } else if (this.gkAimHigh === 1) {
-        inHeight = b.y >= 0.72 && b.y <= 2.62;
-      } else {
-        inHeight = b.y <= 1.62;
-      }
+        // 1. Substepped Goalkeeper Save Check (ZERO high-speed tunneling!)
+        if (ball.x >= GK_LINE_X - 0.72 && ball.x <= GOAL_X + 0.12 && ball.vx > 0) {
+          const gk = this.gkPlayer;
+          const dz = Math.abs(ball.z - gk.z);
+          const reachZ = this.gkAimSide === 0 ? 1.15 : 1.54;
+          let inHeight = false;
+          if (this.gkAimSide === 0) {
+            inHeight = ball.y <= 2.38;
+          } else if (this.gkAimHigh === 1) {
+            inHeight = ball.y >= 0.72 && ball.y <= 2.64;
+          } else {
+            inHeight = ball.y <= 1.65;
+          }
 
-      if (dz <= reachZ && inHeight) {
-        // SAVED!! Deflect dramatically wide/out!
-        b.vx = -Math.max(5.5, b.vx * 0.32);
-        b.vy = Math.max(2.6, Math.abs(b.vy) * 0.5);
-        b.vz = (b.z >= gk.z ? 1 : -1) * 7.8;
-        this.stats.saves[1 - this.kickingTeam]++;
-        this.emitEvent('save', { kind: 'parry', gkName: gk.name });
-        this._resolveOutcome('save', `SAVED BY ${gk.name.toUpperCase()}!`);
-        return;
-      }
-    }
+          if (dz <= reachZ && inHeight) {
+            ball.vx = -Math.max(5.5, ball.vx * 0.34);
+            ball.vy = Math.max(2.6, Math.abs(ball.vy) * 0.45);
+            ball.vz = (ball.z >= gk.z ? 1 : -1) * 7.8;
+            ball.spinX = 0;
+            ball.spinY = 0;
+            this.stats.saves[1 - this.kickingTeam]++;
+            this.emitEvent('save', { kind: 'parry', gkName: gk.name });
+            this._resolveOutcome('save', `SAVED BY ${gk.name.toUpperCase()}!`);
+            return true;
+          }
+        }
 
-    // 2. Check Goalpost & Crossbar collisions!
-    if (!b.resolved && b.x >= GOAL_X - BALL_RADIUS - POST_RADIUS && b.x <= GOAL_X + BALL_RADIUS + POST_RADIUS) {
-      const nearPost = Math.abs(Math.abs(b.z) - goalHalfW) <= POST_RADIUS + BALL_RADIUS && b.y <= goalH + POST_RADIUS;
-      const nearBar = Math.abs(b.z) <= goalHalfW + POST_RADIUS && Math.abs(b.y - goalH) <= POST_RADIUS + BALL_RADIUS;
-      if (nearPost || nearBar) {
+        // 2. Whole-ball crossed Goal Line (supports authentic Post-and-In & Bar-and-In goals!)
+        if (ball.x >= GOAL_X + BALL_RADIUS) {
+          if (Math.abs(ball.z) < goalHalfW - 0.04 && ball.y < goalH - 0.04) {
+            ball.netRipple = 1.0;
+            const speedKmh = clamp(Math.round(Math.hypot(ball.vx, ball.vz) * 3.6), 42, 145);
+            this.score[this.kickingTeam]++;
+            const goalInfo = {
+              team: this.kickingTeam,
+              teamName: this.teams[this.kickingTeam].name,
+              shortName: this.teams[this.kickingTeam].shortName,
+              scorerId: this.kickerPlayer.id,
+              scorerName: this.kickerPlayer.name,
+              scorerNumber: this.kickerPlayer.number,
+              celebration: this.kickerPlayer.celebration,
+              celebrationLabel: CELEBRATION_LABELS[this.kickerPlayer.celebration] || '',
+              assistName: ball.hitPost
+                ? 'In Off the Woodwork!'
+                : this.isPanenka
+                ? 'Panenka Chip!'
+                : this.chosenFinesse
+                ? 'Finesse Curl!'
+                : null,
+              isOwnGoal: false,
+              minute: this.suddenDeath ? `SD ${this.round}` : `RD ${this.round}`,
+              speedKmh,
+            };
+            this.lastGoalInfo = goalInfo;
+            this.emitEvent('goal', goalInfo);
+            this._resolveOutcome(
+              'goal',
+              ball.hitPost
+                ? `IN OFF THE ${ball.postPart === 'crossbar' ? 'CROSSBAR' : 'POST'}! ${this.kickerPlayer.name} scores!`
+                : this.isPanenka
+                ? `CHEEKY PANENKA BY ${this.kickerPlayer.name.toUpperCase()}!`
+                : `GOAL! ${this.kickerPlayer.name} buries it!`
+            );
+            return true;
+          } else {
+            this.stats.misses[this.kickingTeam]++;
+            this._resolveOutcome('miss', ball.y >= goalH ? 'OVER THE BAR!' : 'WIDE OF THE POST!');
+            return true;
+          }
+        }
+
+        // 3. Rebounded cleanly AWAY from goal after hitting post/crossbar -> resolve as woodwork miss!
+        if (ball.hitPost && ball.vx < -0.5 && ball.x < GOAL_X - 1.4) {
+          this.stats.misses[this.kickingTeam]++;
+          this._resolveOutcome('miss', ball.postPart === 'crossbar' ? 'OFF THE CROSSBAR!' : 'OFF THE POST!');
+          return true;
+        }
+
+        return false;
+      }
+    );
+
+    for (const ev of events) {
+      if (ev.type === 'post' && !b.hitPost) {
         b.hitPost = true;
-        b.vx = -b.vx * 0.58;
-        b.vy = Math.abs(b.vy) * 0.5 + 2.2;
-        b.vz += (b.z >= 0 ? 1 : -1) * 2.5;
-        b.x = GOAL_X - BALL_RADIUS - POST_RADIUS - 0.04;
-        this.emitEvent('post', {});
-        this._resolveOutcome('miss', nearBar ? 'OFF THE CROSSBAR!' : 'OFF THE POST!');
-        return;
+        b.postPart = ev.part;
+        postEventThisStep = ev;
       }
     }
-
-    // 3. Ball crossed goal line!
-    if (!b.resolved && b.x > GOAL_X + BALL_RADIUS * 0.35) {
-      if (Math.abs(b.z) < goalHalfW - 0.06 && b.y < goalH - 0.06) {
-        // GOOOAL!!
-        b.netRipple = 1.0;
-        const speedKmh = clamp(Math.round(Math.hypot(b.vx, b.vz) * 3.6), 44, 138);
-        this.score[this.kickingTeam]++;
-        const goalInfo = {
-          team: this.kickingTeam,
-          teamName: this.teams[this.kickingTeam].name,
-          shortName: this.teams[this.kickingTeam].shortName,
-          scorerId: this.kickerPlayer.id,
-          scorerName: this.kickerPlayer.name,
-          scorerNumber: this.kickerPlayer.number,
-          celebration: this.kickerPlayer.celebration,
-          celebrationLabel: CELEBRATION_LABELS[this.kickerPlayer.celebration] || '',
-          assistName: this.isPanenka ? 'Panenka Chip!' : this.chosenFinesse ? 'Finesse Curl!' : null,
-          isOwnGoal: false,
-          minute: this.suddenDeath ? `SD ${this.round}` : `RD ${this.round}`,
-          speedKmh,
-        };
-        this.lastGoalInfo = goalInfo;
-        this.emitEvent('goal', goalInfo);
-        this._resolveOutcome('goal', this.isPanenka ? `CHEEKY PANENKA BY ${this.kickerPlayer.name.toUpperCase()}!` : `GOAL! ${this.kickerPlayer.name} buries it!`);
-      } else {
-        this.stats.misses[this.kickingTeam]++;
-        this._resolveOutcome('miss', b.y >= goalH ? 'OVER THE BAR!' : 'WIDE OF THE POST!');
-      }
+    if (postEventThisStep) {
+      this.emitEvent('post', {});
     }
   }
 
@@ -749,12 +686,12 @@ export class PenaltyEngine {
     this.ball.resolved = true;
     this.lastOutcome = result;
     this.phase = 'RESULT';
-    this.phaseTimer = result === 'goal' ? 2.65 : 2.25;
+    this.phaseTimer = result === 'goal' ? 2.85 : 2.2;
 
     const kTeam = this.kickingTeam;
     this.kicksTaken[kTeam]++;
     this.history[kTeam].push({
-      result, // 'goal' | 'save' | 'miss'
+      result,
       scorerName: this.kickerPlayer.name,
       number: this.kickerPlayer.number,
     });
@@ -771,7 +708,6 @@ export class PenaltyEngine {
     const s0 = this.score[0];
     const s1 = this.score[1];
 
-    // Standard 5-round early clinch check
     if (t0 <= 5 && t1 <= 5) {
       const rem0 = 5 - t0;
       const rem1 = 5 - t1;
@@ -783,7 +719,6 @@ export class PenaltyEngine {
       return null;
     }
 
-    // Sudden Death: only evaluate once BOTH teams have taken the same number of kicks in the round!
     if (t0 === t1 && s0 !== s1) {
       return s0 > s1 ? 0 : 1;
     }
@@ -802,7 +737,6 @@ export class PenaltyEngine {
       return;
     }
 
-    // Switch kicking team & increment round when Away finishes
     if (this.kickingTeam === 1) {
       this.round++;
     }
@@ -811,7 +745,6 @@ export class PenaltyEngine {
   }
 
   getSnapshot(includeEvents = true, viewerTeam = null) {
-    // viewerTeam = 0 | 1 (for secure per-player hidden aim/dive in multiplayer!), or null for solo (defaults to team 0)
     const canSeeAim = viewerTeam === null ? this.humanTeams.has(this.kickingTeam) : viewerTeam === this.kickingTeam;
     const canSeeGkDive =
       this.phase === 'FLIGHT' ||
@@ -878,7 +811,6 @@ export class PenaltyEngine {
         gkNumber: this.gkPlayer?.number || 1,
         goalX: GOAL_X,
         spotX: SPOT_X,
-        // Privacy-protected aim reticle (ONLY sent to the kicker!)
         aim: canSeeAim
           ? {
               z: +this.aimZ.toFixed(2),
@@ -887,7 +819,6 @@ export class PenaltyEngine {
               finesse: this.chosenFinesse,
             }
           : null,
-        // Privacy-protected GK dive choice (ONLY sent to the keeper until ball is kicked!)
         gkDive: canSeeGkDive
           ? {
               side: this.gkAimSide,
@@ -903,6 +834,7 @@ export class PenaltyEngine {
         vx: +this.ball.vx.toFixed(2),
         vy: +this.ball.vy.toFixed(2),
         vz: +this.ball.vz.toFixed(2),
+        spinX: +this.ball.spinX.toFixed(2),
         spinY: +this.ball.spinY.toFixed(2),
         ownerId: null,
         netRipple: +this.ball.netRipple.toFixed(2),
@@ -913,11 +845,11 @@ export class PenaltyEngine {
         role: p.role,
         name: p.name,
         number: p.number,
-        x: +p.x.toFixed(2),
-        z: +p.z.toFixed(2),
+        x: +p.x.toFixed(3),
+        z: +p.z.toFixed(3),
         vx: +p.vx.toFixed(2),
         vz: +p.vz.toFixed(2),
-        facing: +p.facing.toFixed(2),
+        facing: +p.facing.toFixed(3),
         stamina: 1,
         anim: p.animState,
         animT: +p.animTimer.toFixed(2),
