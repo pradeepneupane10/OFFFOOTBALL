@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import { FootballEngine } from '../shared/FootballEngine.js';
+import { PenaltyEngine } from '../shared/PenaltyEngine.js';
 import { FORMAT_CONFIGS, sanitizeTeam, DEFAULT_TEAMS } from '../shared/presets.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -124,6 +125,36 @@ function stopRoomMatch(room) {
   }
 }
 
+function broadcastEngineSnapshot(room, msgType, includeEvents = true) {
+  if (!room.engine) return;
+  const events = includeEvents ? room.engine.consumeEvents() : [];
+
+  for (let idx = 0; idx < room.slots.length; idx++) {
+    const slot = room.slots[idx];
+    if (!slot || !slot.ws) continue;
+    // PenaltyEngine supports per-player privacy (hiding kicker aim from GK & GK dive from kicker!)
+    const snap =
+      typeof room.engine.getSnapshot === 'function' && room.settings.gameMode === 'penalty'
+        ? room.engine.getSnapshot(false, idx)
+        : room.engine.getSnapshot(false);
+    snap.events = events;
+
+    if (msgType === 'match_started') {
+      safeSend(slot.ws, {
+        type: 'match_started',
+        code: room.code,
+        settings: room.settings,
+        snapshot: snap,
+      });
+    } else {
+      safeSend(slot.ws, {
+        type: 'match_snapshot',
+        snapshot: snap,
+      });
+    }
+  }
+}
+
 function startRoomMatch(room) {
   stopRoomMatch(room);
   room.status = 'PLAYING';
@@ -134,23 +165,27 @@ function startRoomMatch(room) {
   if (room.slots[0]) humanTeams.push(0);
   if (room.slots[1]) humanTeams.push(1);
 
-  room.engine = new FootballEngine({
-    format: room.settings.format,
-    halfDurationSec: room.settings.halfDurationSec,
-    difficulty: room.settings.difficulty,
-    humanTeams,
-    homeTeam,
-    awayTeam,
-  });
+  if (room.settings.gameMode === 'penalty') {
+    room.engine = new PenaltyEngine({
+      difficulty: room.settings.difficulty,
+      humanTeams,
+      homeTeam,
+      awayTeam,
+    });
+  } else {
+    room.engine = new FootballEngine({
+      format: room.settings.format,
+      halfDurationSec: room.settings.halfDurationSec,
+      difficulty: room.settings.difficulty,
+      humanTeams,
+      homeTeam,
+      awayTeam,
+    });
+  }
 
-  broadcastRoom(room, {
-    type: 'match_started',
-    code: room.code,
-    settings: room.settings,
-    snapshot: room.engine.getSnapshot(true),
-  });
+  broadcastEngineSnapshot(room, 'match_started', true);
 
-  // Authoritative 60Hz physics tick, 30Hz state snapshot broadcast (ultra-low Wi-Fi bandwidth!)
+  // Authoritative 60Hz physics tick, 30Hz state snapshot broadcast (ultra-low bandwidth!)
   let lastTs = Date.now();
   let frame = 0;
   room.tickInterval = setInterval(() => {
@@ -163,11 +198,7 @@ function startRoomMatch(room) {
     frame++;
 
     if (frame % 2 === 0 || room.engine.events.length > 0) {
-      const snapshot = room.engine.getSnapshot(true);
-      broadcastRoom(room, {
-        type: 'match_snapshot',
-        snapshot,
-      });
+      broadcastEngineSnapshot(room, 'match_snapshot', true);
     }
   }, 1000 / 60);
 }
@@ -196,7 +227,8 @@ wss.on('connection', (ws) => {
         code,
         status: 'LOBBY',
         settings: {
-          format: FORMAT_CONFIGS[msg.format] ? msg.format : '5v5',
+          gameMode: msg.gameMode === 'penalty' ? 'penalty' : 'match',
+          format: FORMAT_CONFIGS[msg.format] ? msg.format : '11v11',
           halfDurationSec: Number(msg.halfDurationSec) || 120,
           difficulty: msg.difficulty || 'medium',
           stadiumTime: msg.stadiumTime || 'night',
@@ -266,6 +298,7 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'update_settings' && mySlot === 0) {
+      if (msg.gameMode === 'penalty' || msg.gameMode === 'match') currentRoom.settings.gameMode = msg.gameMode;
       if (msg.format && FORMAT_CONFIGS[msg.format]) currentRoom.settings.format = msg.format;
       if (msg.halfDurationSec) currentRoom.settings.halfDurationSec = Number(msg.halfDurationSec);
       if (msg.difficulty) currentRoom.settings.difficulty = msg.difficulty;
@@ -286,10 +319,7 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'toggle_pause' && currentRoom.engine) {
       currentRoom.engine.setPaused(!currentRoom.engine.paused);
-      broadcastRoom(currentRoom, {
-        type: 'match_snapshot',
-        snapshot: currentRoom.engine.getSnapshot(false),
-      });
+      broadcastEngineSnapshot(currentRoom, 'match_snapshot', false);
       return;
     }
 

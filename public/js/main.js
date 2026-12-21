@@ -1,5 +1,6 @@
 import { DEFAULT_TEAMS, FORMAT_CONFIGS, sanitizeTeam } from '/shared/presets.js';
 import { FootballEngine } from '/shared/FootballEngine.js';
+import { PenaltyEngine } from '/shared/PenaltyEngine.js';
 import { StadiumRenderer } from './renderer3d.js';
 import { StadiumAudio } from './audio.js';
 import { InputController } from './input.js';
@@ -16,6 +17,7 @@ class OfficeFCApp {
 
     // Mode state: 'MENU' | 'LOBBY' | 'SOLO' | 'MULTIPLAYER'
     this.mode = 'MENU';
+    this.soloGameMode = 'match'; // 'match' | 'penalty'
     this.mySlot = 0;
     this.roomCode = null;
     this.roomState = null;
@@ -196,7 +198,9 @@ class OfficeFCApp {
 
     // Primary Menu Actions
     document.getElementById('btn-play-solo').addEventListener('click', () => this.startSoloMatch());
-    document.getElementById('btn-host-room').addEventListener('click', () => this.hostMultiplayerRoom());
+    document.getElementById('btn-play-penalty-solo').addEventListener('click', () => this.startSoloPenalty());
+    document.getElementById('btn-host-room').addEventListener('click', () => this.hostMultiplayerRoom('match'));
+    document.getElementById('btn-host-penalty').addEventListener('click', () => this.hostMultiplayerRoom('penalty'));
     document.getElementById('btn-join-room').addEventListener('click', () => {
       const code = document.getElementById('join-room-code').value.trim().toUpperCase();
       if (code.length < 3) {
@@ -249,13 +253,14 @@ class OfficeFCApp {
     document.getElementById('btn-lobby-leave').addEventListener('click', () => this.leaveToMenu());
 
     // Host settings sync inside lobby
-    for (const sid of ['lobby-format', 'lobby-half-len', 'lobby-stadium-time']) {
+    for (const sid of ['lobby-game-mode', 'lobby-format', 'lobby-half-len', 'lobby-stadium-time']) {
       document.getElementById(sid).addEventListener('change', () => {
         if (this.mySlot !== 0) return;
         const stadiumTime = document.getElementById('lobby-stadium-time').value;
         this.renderer.setStadiumTime(stadiumTime);
         this._sendWs({
           type: 'update_settings',
+          gameMode: document.getElementById('lobby-game-mode').value,
           format: document.getElementById('lobby-format').value,
           halfDurationSec: Number(document.getElementById('lobby-half-len').value),
           stadiumTime,
@@ -462,6 +467,7 @@ class OfficeFCApp {
   startSoloMatch() {
     this.audio.unlock();
     this.mode = 'SOLO';
+    this.soloGameMode = 'match';
     this.mySlot = 0;
     this.fulltimeShown = false;
     this.processedEventSeq = 0;
@@ -483,6 +489,33 @@ class OfficeFCApp {
     this.renderer.setMyTeam(0);
     this.renderer.setStadiumTime(stadiumTime);
     this.latestSnapshot = this.localEngine.getSnapshot(true);
+    this._handleEvents(this.latestSnapshot);
+    this._showScreen('hud-root');
+    this.input.setEnabled(true);
+  }
+
+  // === SOLO PENALTY SHOOTOUT VS AI ===
+  startSoloPenalty() {
+    this.audio.unlock();
+    this.mode = 'SOLO';
+    this.soloGameMode = 'penalty';
+    this.mySlot = 0;
+    this.fulltimeShown = false;
+    this.processedEventSeq = 0;
+
+    const difficulty = document.getElementById('opt-difficulty').value;
+    const stadiumTime = document.getElementById('opt-stadium-time').value;
+
+    this.localEngine = new PenaltyEngine({
+      difficulty,
+      humanTeams: [0],
+      homeTeam: this.teams[this.selectedHomeIdx],
+      awayTeam: this.teams[this.selectedAwayIdx],
+    });
+
+    this.renderer.setMyTeam(0);
+    this.renderer.setStadiumTime(stadiumTime);
+    this.latestSnapshot = this.localEngine.getSnapshot(true, 0);
     this._handleEvents(this.latestSnapshot);
     this._showScreen('hud-root');
     this.input.setEnabled(true);
@@ -532,7 +565,7 @@ class OfficeFCApp {
     }
   }
 
-  hostMultiplayerRoom() {
+  hostMultiplayerRoom(gameMode = 'match') {
     this.audio.unlock();
     const format = document.getElementById('opt-format').value;
     const halfDurationSec = Number(document.getElementById('opt-half-len').value);
@@ -542,6 +575,7 @@ class OfficeFCApp {
     this._connectWs(() => {
       this._sendWs({
         type: 'create_room',
+        gameMode,
         playerName: this._getMyPlayerName(),
         team: this.teams[this.selectedHomeIdx],
         format,
@@ -634,12 +668,17 @@ class OfficeFCApp {
     this._renderLanShareBox();
 
     // Sync settings dropdowns
+    const isPenMode = state.settings.gameMode === 'penalty';
+    document.getElementById('lobby-game-mode').value = isPenMode ? 'penalty' : 'match';
     document.getElementById('lobby-format').value = state.settings.format;
     document.getElementById('lobby-half-len').value = String(state.settings.halfDurationSec);
     document.getElementById('lobby-stadium-time').value = state.settings.stadiumTime || 'night';
+    document.getElementById('lobby-game-mode').disabled = !isHost;
     document.getElementById('lobby-format').disabled = !isHost;
     document.getElementById('lobby-half-len').disabled = !isHost;
     document.getElementById('lobby-stadium-time').disabled = !isHost;
+    document.getElementById('lobby-format').classList.toggle('hidden', isPenMode);
+    document.getElementById('lobby-half-len').classList.toggle('hidden', isPenMode);
 
     // Render Home & Away cards
     for (let i = 0; i < 2; i++) {
@@ -674,7 +713,11 @@ class OfficeFCApp {
     const startBtn = document.getElementById('btn-lobby-start');
     startBtn.classList.toggle('hidden', !isHost);
     const hasGuest = Boolean(state.slots[1]);
-    startBtn.textContent = hasGuest ? 'Kick Off 1v1 Match!' : 'Start Solo vs AI';
+    if (isPenMode) {
+      startBtn.textContent = hasGuest ? '🎯 Kick Off 1v1 Penalties!' : '🎯 Start Solo Penalties vs AI';
+    } else {
+      startBtn.textContent = hasGuest ? 'Kick Off 1v1 Match!' : 'Start Solo vs AI';
+    }
   }
 
   _copyInviteLink() {
@@ -730,7 +773,8 @@ class OfficeFCApp {
   triggerRematch() {
     document.getElementById('modal-fulltime').classList.add('hidden');
     if (this.mode === 'SOLO') {
-      this.startSoloMatch();
+      if (this.soloGameMode === 'penalty') this.startSoloPenalty();
+      else this.startSoloMatch();
     } else if (this.mode === 'MULTIPLAYER') {
       if (this.mySlot === 0) {
         this._sendWs({ type: 'rematch' });
@@ -785,17 +829,30 @@ class OfficeFCApp {
   }
 
   _showFulltimeModal(snap) {
+    const eyebrow = document.querySelector('#modal-fulltime .ft-eyebrow');
+    if (eyebrow) {
+      eyebrow.textContent = snap.mode === 'penalty' ? 'PENALTY SHOOTOUT RESULT' : 'FULL TIME';
+    }
     document.getElementById('ft-home-name').textContent = snap.teams[0].name;
     document.getElementById('ft-away-name').textContent = snap.teams[1].name;
     document.getElementById('ft-score').textContent = `${snap.score[0]} - ${snap.score[1]}`;
 
-    const rows = [
-      ['Possession', `${snap.stats.possession[0]}%`, `${snap.stats.possession[1]}%`],
-      ['Total Shots', snap.stats.shots[0], snap.stats.shots[1]],
-      ['Shots on Target', snap.stats.shotsOnTarget[0], snap.stats.shotsOnTarget[1]],
-      ['Passes Completed', snap.stats.passes[0], snap.stats.passes[1]],
-      ['Tackles Won', snap.stats.tackles[0], snap.stats.tackles[1]],
-    ];
+    const rows =
+      snap.mode === 'penalty'
+        ? [
+            ['Penalties Scored', snap.score[0], snap.score[1]],
+            ['Penalties Taken', snap.stats.shots[0], snap.stats.shots[1]],
+            ['Shots on Target', snap.stats.shotsOnTarget[0], snap.stats.shotsOnTarget[1]],
+            ['Goalkeeper Saves', snap.stats.passes[0], snap.stats.passes[1]],
+            ['Wide / Woodwork', snap.stats.tackles[0], snap.stats.tackles[1]],
+          ]
+        : [
+            ['Possession', `${snap.stats.possession[0]}%`, `${snap.stats.possession[1]}%`],
+            ['Total Shots', snap.stats.shots[0], snap.stats.shots[1]],
+            ['Shots on Target', snap.stats.shotsOnTarget[0], snap.stats.shotsOnTarget[1]],
+            ['Passes Completed', snap.stats.passes[0], snap.stats.passes[1]],
+            ['Tackles Won', snap.stats.tackles[0], snap.stats.tackles[1]],
+          ];
     const container = document.getElementById('ft-stats-rows');
     container.innerHTML = rows
       .map(
@@ -827,7 +884,10 @@ class OfficeFCApp {
         const inp = this.input.poll();
         this.localEngine.setTeamInput(0, inp);
         this.localEngine.step(dt);
-        this.latestSnapshot = this.localEngine.getSnapshot(true);
+        this.latestSnapshot =
+          this.soloGameMode === 'penalty'
+            ? this.localEngine.getSnapshot(true, 0)
+            : this.localEngine.getSnapshot(true);
         this._handleEvents(this.latestSnapshot);
 
         if (this.latestSnapshot.phase === 'FULLTIME' && !this.fulltimeShown) {

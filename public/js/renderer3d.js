@@ -48,7 +48,7 @@ export class StadiumRenderer {
 
     this.playerMeshes = new Map(); // id -> { root, torso, leftLeg, rightLeg, leftArm, rightArm, head, shadow, nameplateEl, interp }
     this.builtPitchKey = '';
-    this.builtTeamKey = '';
+    this.builtRosterKey = '';
 
     // Crowd instanced mesh
     this.crowdMesh = null;
@@ -69,6 +69,12 @@ export class StadiumRenderer {
     this.activeArrow = null;
     this.nextSwitchRing = null;
     this.oppRing = null;
+
+    // Penalty Shootout 3D Aim Reticle & GK Dive Target
+    this.penaltyAimGroup = null;
+    this.penaltyAimRingMat = null;
+    this.penaltyGkTarget = null;
+    this.penaltyGkTargetMat = null;
 
     // Ball + shadow + shot trail
     this.ballMesh = null;
@@ -287,6 +293,39 @@ export class StadiumRenderer {
     this.oppRing.rotation.x = -Math.PI / 2;
     this.oppRing.position.y = 0.028;
     this.scene.add(this.oppRing);
+
+    // === Penalty Shootout 3D Aim Reticle (faces -X toward behind-kicker camera) ===
+    this.penaltyAimGroup = new THREE.Group();
+    this.penaltyAimRingMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5a0,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.94,
+      depthTest: false,
+    });
+    const aimOuter = new THREE.Mesh(new THREE.RingGeometry(0.30, 0.40, 32), this.penaltyAimRingMat);
+    const aimInner = new THREE.Mesh(new THREE.CircleGeometry(0.08, 16), this.penaltyAimRingMat);
+    const crossH = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.05), this.penaltyAimRingMat);
+    const crossV = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.95), this.penaltyAimRingMat);
+    this.penaltyAimGroup.add(aimOuter, aimInner, crossH, crossV);
+    this.penaltyAimGroup.rotation.y = -Math.PI / 2;
+    this.penaltyAimGroup.renderOrder = 20;
+    this.penaltyAimGroup.visible = false;
+    this.scene.add(this.penaltyAimGroup);
+
+    // === Penalty Goalkeeper Dive Zone Preview (visible ONLY to defending player!) ===
+    this.penaltyGkTargetMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+      depthTest: false,
+    });
+    this.penaltyGkTarget = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.62, 28), this.penaltyGkTargetMat);
+    this.penaltyGkTarget.rotation.y = -Math.PI / 2;
+    this.penaltyGkTarget.renderOrder = 19;
+    this.penaltyGkTarget.visible = false;
+    this.scene.add(this.penaltyGkTarget);
   }
 
   _createPitchTexture(pitch) {
@@ -883,14 +922,17 @@ export class StadiumRenderer {
     if (!snapshot) return;
     dt = Math.min(dt, 0.05);
 
-    // 1. Rebuild stadium if format or team kits changed
-    const pitchKey = `${snapshot.format}:${snapshot.pitch.length}x${snapshot.pitch.width}`;
-    const teamKey = `${snapshot.teams[0].name}:${snapshot.teams[0].primaryColor}:${snapshot.teams[0].secondaryColor}:${snapshot.teams[0].shortsColor}|${snapshot.teams[1].name}:${snapshot.teams[1].primaryColor}:${snapshot.teams[1].secondaryColor}:${snapshot.teams[1].shortsColor}|${snapshot.players.map((p) => `${p.id}:${p.name}:${p.number}`).join(',')}`;
+    // 1. Rebuild stadium ONLY when pitch size or team colors change; rebuild player meshes cleanly when roster changes
+    const pitchKey = `${snapshot.pitch.length}x${snapshot.pitch.width}|${snapshot.teams[0].name}:${snapshot.teams[0].primaryColor}:${snapshot.teams[0].secondaryColor}|${snapshot.teams[1].name}:${snapshot.teams[1].primaryColor}:${snapshot.teams[1].secondaryColor}`;
+    const rosterKey = `${pitchKey}|${snapshot.teams[0].shortsColor}:${snapshot.teams[1].shortsColor}|${snapshot.players.map((p) => `${p.id}:${p.name}:${p.number}:${p.role}`).join(',')}`;
 
-    if (pitchKey !== this.builtPitchKey || teamKey !== this.builtTeamKey) {
+    if (pitchKey !== this.builtPitchKey) {
       this.builtPitchKey = pitchKey;
-      this.builtTeamKey = teamKey;
       this._rebuildStadium(snapshot.pitch, snapshot.teams);
+    }
+
+    if (rosterKey !== this.builtRosterKey) {
+      this.builtRosterKey = rosterKey;
       this._clearPlayers();
       for (const p of snapshot.players) {
         this.playerMeshes.set(p.id, this._buildPlayerMesh(p, snapshot.teams[p.team]));
@@ -898,6 +940,7 @@ export class StadiumRenderer {
       this.ballInterp.x = snapshot.ball.x;
       this.ballInterp.y = snapshot.ball.y;
       this.ballInterp.z = snapshot.ball.z;
+      this.ballTrailPoints = [];
     }
 
     const smoothRate = isMultiplayer ? 20 : 38;
@@ -999,10 +1042,12 @@ export class StadiumRenderer {
         entry.leftLeg.rotation.x = 0.45;
       } else if (p.anim === 'dive') {
         const dirSign = p.diveZ >= 0 ? 1 : -1;
-        body.position.y = 0.2 + p.diveY * 0.65;
-        body.rotation.z = dirSign * 1.28;
-        entry.leftArm.rotation.x = -2.6;
-        entry.rightArm.rotation.x = -2.6;
+        // Align head-first dive with character's facing direction!
+        const facingFlip = Math.cos(entry.interp.facing) < 0 ? -1 : 1;
+        body.position.y = 0.16 + p.diveY * 0.72;
+        body.rotation.z = dirSign * facingFlip * 1.32;
+        entry.leftArm.rotation.x = -2.65;
+        entry.rightArm.rotation.x = -2.65;
         entry.leftLeg.rotation.x = 0.15;
         entry.rightLeg.rotation.x = -0.15;
       } else if (p.anim === 'celebrate') {
@@ -1063,6 +1108,50 @@ export class StadiumRenderer {
       } else {
         entry.nameplateEl.style.display = 'none';
       }
+    }
+
+    // 3b. Penalty Shootout 3D Aim Reticle & GK Dive Target (strictly privacy-scoped!)
+    if (snapshot.mode === 'penalty' && snapshot.penalty) {
+      const pen = snapshot.penalty;
+      const inAimWindow = snapshot.phase === 'AIMING' || snapshot.phase === 'RUNUP';
+      if (inAimWindow && pen.aim) {
+        this.penaltyAimGroup.visible = true;
+        this.penaltyAimGroup.position.set(pen.goalX - 0.14, pen.aim.y, pen.aim.z);
+        const pulse = 1 + Math.sin(nowSec * 9) * 0.08 + pen.aim.charge * 0.35;
+        this.penaltyAimGroup.scale.set(pulse, pulse, 1);
+        const col =
+          pen.aim.charge > 0.88
+            ? 0xff4d6d
+            : pen.aim.finesse
+            ? 0xfacc15
+            : pen.aim.charge > 0.05 && pen.aim.charge < 0.24
+            ? 0x38bdf8
+            : 0x00f5a0;
+        this.penaltyAimRingMat.color.setHex(col);
+      } else {
+        this.penaltyAimGroup.visible = false;
+      }
+
+      if (inAimWindow && pen.gkDive && this.myTeamIndex === pen.gkTeam) {
+        this.penaltyGkTarget.visible = true;
+        const gz = pen.gkDive.side * (snapshot.pitch.goalWidth * 0.34);
+        const gy = pen.gkDive.high ? 1.85 : 0.78;
+        this.penaltyGkTarget.position.set(pen.goalX - 0.32, gy, gz);
+        const gScale = pen.gkDive.locked ? 1.18 : 1.0 + Math.sin(nowSec * 7) * 0.08;
+        this.penaltyGkTarget.scale.set(gScale, gScale, 1);
+        this.penaltyGkTargetMat.color.setHex(pen.gkDive.locked ? 0xfacc15 : 0x38bdf8);
+      } else {
+        this.penaltyGkTarget.visible = false;
+      }
+
+      // Hide ground rings during penalty shootout for clean broadcast framing
+      this.activeRing.visible = false;
+      this.activeArrow.visible = false;
+      this.nextSwitchRing.visible = false;
+      this.oppRing.visible = false;
+    } else {
+      this.penaltyAimGroup.visible = false;
+      this.penaltyGkTarget.visible = false;
     }
 
     // 4. Animate Stadium Atmosphere (LED scrolling, corner flags, rippling goal nets, jumping crowd!)
@@ -1132,6 +1221,33 @@ export class StadiumRenderer {
 
     let desiredPos = new THREE.Vector3();
     let desiredLook = new THREE.Vector3();
+
+    if (snapshot.mode === 'penalty' && snapshot.penalty) {
+      // Cinematic Behind-the-Kicker EA FC / eFootball Penalty Camera!
+      const pen = snapshot.penalty;
+      if (snapshot.phase === 'AIMING' || snapshot.phase === 'RUNUP') {
+        desiredPos.set(pen.spotX - 11.4, 3.85, 0);
+        desiredLook.set(pen.goalX, 1.42, 0);
+      } else if (snapshot.phase === 'FLIGHT') {
+        desiredPos.set(pen.spotX - 9.6, 3.65, bz * 0.22);
+        desiredLook.set(pen.goalX, Math.max(1.1, this.ballInterp.y * 0.65), bz * 0.55);
+      } else {
+        // Dramatic follow-through / celebration angle on RESULT
+        desiredPos.set(pen.spotX - 8.2, 4.4, bz * 0.35 + (pen.lastOutcome === 'goal' ? 3.2 : 0));
+        desiredLook.set(pen.goalX - 2.0, 1.35, bz * 0.45);
+      }
+      const penEase = 1 - Math.exp(-7.5 * dt);
+      this.camPosCurrent.lerp(desiredPos, penEase);
+      this.camLookTarget.lerp(desiredLook, penEase);
+      this.camera.position.copy(this.camPosCurrent);
+      if (this.shakeIntensity > 0.01) {
+        this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+        this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
+        this.shakeIntensity *= Math.exp(-7.5 * dt);
+      }
+      this.camera.lookAt(this.camLookTarget);
+      return;
+    }
 
     if (snapshot.phase === 'GOAL' && snapshot.lastGoal) {
       // Dramatic Broadcast Goal Celebration Zoom!

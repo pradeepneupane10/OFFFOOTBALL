@@ -100,8 +100,9 @@
             </div>
           </div>
 
-          <div class="cta-row">
+          <div class="cta-row cta-split">
             <button id="btn-play-solo" class="btn btn-primary btn-lg">▶ Quick Match vs AI</button>
+            <button id="btn-play-penalty-solo" class="btn btn-gold btn-lg">🎯 Penalty Shootout vs AI</button>
           </div>
         </section>
 
@@ -109,7 +110,7 @@
         <section class="glass-card">
           <h2>Play With Office Colleagues</h2>
           <p class="muted-text">
-            Play 1v1 on separate laptops over office Wi-Fi — no downloads or installs needed!
+            Play 1v1 Full Matches or Penalty Shootouts with friends — no downloads or installs needed!
           </p>
 
           <div class="field">
@@ -117,7 +118,10 @@
             <input id="my-player-name" type="text" placeholder="e.g. Om, Rahul, Priya..." value="Om" maxlength="18" />
           </div>
 
-          <button id="btn-host-room" class="btn btn-accent btn-full">🏟 Host Office Wi-Fi Match</button>
+          <div class="host-btn-grid">
+            <button id="btn-host-room" class="btn btn-accent">🏟 Host Full Match</button>
+            <button id="btn-host-penalty" class="btn btn-gold">🎯 Host Penalty Shootout</button>
+          </div>
 
           <div class="divider"><span>OR JOIN A COLLEAGUE</span></div>
 
@@ -196,6 +200,10 @@
         </div>
 
         <div class="lobby-settings-inline">
+          <select id="lobby-game-mode">
+            <option value="match">⚽ Full Match</option>
+            <option value="penalty">🎯 Penalty Shootout Only</option>
+          </select>
           <select id="lobby-format">
             <option value="5v5">5v5 Arena</option>
             <option value="7v7">7v7 Champ</option>
@@ -249,6 +257,40 @@
 
     <!-- Set-Piece / Camera Toast Pill -->
     <div id="hud-setpiece-pill" class="setpiece-pill"></div>
+
+    <!-- === PENALTY SHOOTOUT DEDICATED OVERLAY === -->
+    <div id="penalty-hud-panel" class="penalty-hud hidden">
+      <div class="pen-tracker-card">
+        <div class="pen-team-dots">
+          <span id="pen-home-code" class="pen-code">LEG</span>
+          <div id="pen-dots-0" class="pen-dots"></div>
+        </div>
+        <div id="pen-round-badge" class="pen-round-badge">PENALTIES • RD 1/5</div>
+        <div class="pen-team-dots">
+          <div id="pen-dots-1" class="pen-dots"></div>
+          <span id="pen-away-code" class="pen-code">ICO</span>
+        </div>
+      </div>
+
+      <div id="pen-role-banner" class="pen-role-banner">
+        <div class="pen-role-top">
+          <span id="pen-role-title" class="pen-role-title">⚽ YOUR KICK — Messi #10</span>
+          <span id="pen-timer-pill" class="pen-timer">9.0s</span>
+        </div>
+        <div id="pen-role-sub" class="pen-role-sub">Aim with WASD / Arrows • Hold Space or J to Shoot • Hold Q for Curve</div>
+      </div>
+
+      <div id="pen-power-wrap" class="pen-power-wrap">
+        <div class="pen-power-labels">
+          <span>PANENKA</span>
+          <span class="sweet-lbl">SWEET SPOT</span>
+          <span class="danger-lbl">MAX</span>
+        </div>
+        <div class="pen-power-track">
+          <div id="pen-power-fill" class="pen-power-fill"></div>
+        </div>
+      </div>
+    </div>
 
     <!-- Broadcast Goal Celebration Banner -->
     <div id="hud-goal-banner" class="goal-banner">

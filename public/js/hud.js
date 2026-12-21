@@ -26,6 +26,23 @@ export class BroadcastHUD {
 
     this.radarCanvas = document.getElementById('hud-radar');
     this.radarCtx = this.radarCanvas.getContext('2d');
+    this.radarWrap = document.querySelector('.radar-wrap');
+    this.keyHintEl = document.querySelector('.hud-key-hint');
+    this.camBtnEl = document.getElementById('btn-hud-cam');
+
+    // Penalty Shootout dedicated HUD elements
+    this.penPanel = document.getElementById('penalty-hud-panel');
+    this.penHomeCode = document.getElementById('pen-home-code');
+    this.penAwayCode = document.getElementById('pen-away-code');
+    this.penDots0 = document.getElementById('pen-dots-0');
+    this.penDots1 = document.getElementById('pen-dots-1');
+    this.penRoundBadge = document.getElementById('pen-round-badge');
+    this.penRoleBanner = document.getElementById('pen-role-banner');
+    this.penRoleTitle = document.getElementById('pen-role-title');
+    this.penRoleSub = document.getElementById('pen-role-sub');
+    this.penTimerPill = document.getElementById('pen-timer-pill');
+    this.penPowerWrap = document.getElementById('pen-power-wrap');
+    this.penPowerFill = document.getElementById('pen-power-fill');
 
     this.commentaryTimeout = null;
     this.goalTimeout = null;
@@ -76,7 +93,18 @@ export class BroadcastHUD {
     this.elAwayShort.textContent = snapshot.teams[1].shortName;
     this.elScore.textContent = `${snapshot.score[0]} - ${snapshot.score[1]}`;
     this.elClock.textContent = snapshot.clock;
-    this.elHalf.textContent = snapshot.half === 1 ? '1ST' : '2ND';
+    this.elHalf.textContent = snapshot.mode === 'penalty' ? 'PEN' : snapshot.half === 1 ? '1ST' : '2ND';
+
+    // Toggle Penalty Shootout HUD vs Full Match Radar/Controls
+    const isPen = snapshot.mode === 'penalty' && Boolean(snapshot.penalty);
+    this.penPanel.classList.toggle('hidden', !isPen);
+    if (this.radarWrap) this.radarWrap.classList.toggle('hidden', isPen);
+    if (this.keyHintEl) this.keyHintEl.classList.toggle('hidden', isPen);
+    if (this.camBtnEl) this.camBtnEl.classList.toggle('hidden', isPen);
+
+    if (isPen) {
+      this._updatePenaltyHud(snapshot, myTeamIndex);
+    }
 
     // 2. Active Player Card (Stamina + Power Bar)
     const ctrl = snapshot.control[myTeamIndex];
@@ -101,8 +129,74 @@ export class BroadcastHUD {
       ? ctrl.chargeAction.toUpperCase()
       : 'POWER';
 
-    // 3. Live 2D Tactical Pitch Radar
-    this._drawRadar(snapshot, myTeamIndex);
+    // 3. Live 2D Tactical Pitch Radar (only for open-play matches)
+    if (!isPen) {
+      this._drawRadar(snapshot, myTeamIndex);
+    }
+  }
+
+  _updatePenaltyHud(snapshot, myTeamIndex) {
+    const pen = snapshot.penalty;
+    this.penHomeCode.textContent = snapshot.teams[0].shortName;
+    this.penAwayCode.textContent = snapshot.teams[1].shortName;
+    this.penRoundBadge.textContent = pen.suddenDeath
+      ? `SUDDEN DEATH • RD ${pen.round}`
+      : `PENALTIES • RD ${pen.round}/5`;
+
+    const totalSlots = Math.max(5, pen.history[0].length, pen.history[1].length);
+    const renderDots = (container, arr) => {
+      let html = '';
+      for (let i = 0; i < totalSlots; i++) {
+        const item = arr[i];
+        if (!item) {
+          html += `<span class="pen-dot"></span>`;
+        } else if (item.result === 'goal') {
+          html += `<span class="pen-dot goal">✓</span>`;
+        } else {
+          html += `<span class="pen-dot miss">✕</span>`;
+        }
+      }
+      container.innerHTML = html;
+    };
+    renderDots(this.penDots0, pen.history[0]);
+    renderDots(this.penDots1, pen.history[1]);
+
+    const amKicker = myTeamIndex === pen.kickingTeam;
+    const inAim = snapshot.phase === 'AIMING' || snapshot.phase === 'RUNUP';
+    this.penRoleBanner.classList.toggle('hidden', !inAim);
+    this.penRoleBanner.classList.toggle('is-gk', !amKicker);
+
+    if (inAim) {
+      this.penTimerPill.textContent = snapshot.phase === 'AIMING' ? `${pen.timer.toFixed(1)}s` : 'RUN-UP!';
+      if (amKicker) {
+        this.penRoleTitle.textContent = `⚽ YOUR KICK — ${pen.kickerName} #${pen.kickerNumber}`;
+        this.penRoleSub.textContent = 'Aim: WASD / Arrows  •  Hold Space or J: Shoot  •  Hold Q: Finesse Curve  •  Light Tap: Panenka';
+      } else {
+        const dive = pen.gkDive;
+        const zoneLabel = !dive
+          ? 'CENTER'
+          : dive.side === 0
+          ? 'STAY CENTER'
+          : `${dive.high ? 'TOP' : 'BOTTOM'}-${dive.side < 0 ? 'LEFT' : 'RIGHT'}`;
+        const lockText = dive?.locked ? ' (LOCKED!)' : '';
+        this.penRoleTitle.textContent = `🧤 YOUR SAVE — ${pen.gkName} #${pen.gkNumber}  [${zoneLabel}${lockText}]`;
+        this.penRoleSub.textContent = 'Hold A/D (Left/Right) + W/S (High/Low) to pick dive corner  •  Press Space or J to Lock Dive';
+      }
+    }
+
+    // Dedicated bottom-center power bar for Kicker
+    const showPower = amKicker && inAim && Boolean(pen.aim);
+    this.penPowerWrap.classList.toggle('hidden', !showPower);
+    if (showPower) {
+      const pct = Math.round((pen.aim.charge || 0) * 100);
+      this.penPowerFill.style.width = `${pct}%`;
+      this.penPowerFill.style.background =
+        pct > 88
+          ? 'linear-gradient(90deg, #facc15, #ff4d6d)'
+          : pct < 24 && pct > 0
+          ? 'linear-gradient(90deg, #38bdf8, #60a5fa)'
+          : 'linear-gradient(90deg, #00f5a0, #38bdf8)';
+    }
   }
 
   _drawRadar(snapshot, myTeamIndex) {
