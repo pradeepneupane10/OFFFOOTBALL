@@ -675,15 +675,15 @@ kbd {
 
 .goal-banner {
   position: fixed;
-  top: 22%;
+  top: 74px;
   left: 50%;
-  transform: translate(-50%, -20px) scale(0.88);
+  transform: translate(-50%, -18px) scale(0.9);
   text-align: center;
-  padding: 20px 44px;
-  border-radius: 16px;
-  background: linear-gradient(135deg, rgba(6, 14, 30, 0.94), rgba(12, 26, 52, 0.94));
+  padding: 12px 34px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(6, 14, 30, 0.92), rgba(12, 26, 52, 0.92));
   border: 2px solid var(--accent);
-  box-shadow: 0 0 50px rgba(0, 245, 160, 0.35);
+  box-shadow: 0 0 42px rgba(0, 245, 160, 0.32);
   opacity: 0;
   transition: all 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.1);
 }
@@ -692,7 +692,7 @@ kbd {
   transform: translate(-50%, 0) scale(1);
 }
 .goal-flash {
-  font-size: 46px;
+  font-size: 32px;
   font-weight: 900;
   letter-spacing: 3px;
   background: linear-gradient(90deg, #00f5a0, #38bdf8, #fde047);
@@ -701,21 +701,21 @@ kbd {
   color: transparent;
 }
 .goal-team {
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 2px;
   text-transform: uppercase;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 .goal-scorer {
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 900;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 .goal-meta {
-  font-size: 13px;
+  font-size: 12px;
   color: #cbd5e1;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .commentary-bar {
@@ -1012,8 +1012,16 @@ kbd {
   padding: 5px 8px;
   font-size: 12px;
 }
+.roster-table input.ed-p-name {
+  min-width: 132px;
+}
+.roster-table select.ed-p-celeb {
+  padding: 5px 7px;
+  font-size: 12px;
+  min-width: 148px;
+}
 .roster-table input[type="number"] {
-  width: 58px;
+  width: 54px;
 }
 
 .role-badge {
@@ -1091,11 +1099,11 @@ kbd {
 }
 
 .pen-tracker-card {
-  margin-top: 16px;
+  margin-top: 14px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 8px 18px;
+  gap: 10px;
+  padding: 6px 14px;
   border-radius: 999px;
   background: rgba(7, 13, 25, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -1224,6 +1232,27 @@ kbd {
   border-radius: 999px;
   background: linear-gradient(90deg, #38bdf8, #00f5a0, #facc15);
   transition: width 0.04s linear;
+}
+
+@media (max-width: 1020px) {
+  .scorebug {
+    transform: scale(0.82);
+    transform-origin: top left;
+  }
+  .hud-top-actions {
+    transform: scale(0.82);
+    transform-origin: top right;
+  }
+  .pen-tracker-card {
+    margin-top: 56px;
+  }
+  .hud-key-hint {
+    display: none;
+  }
+  .player-card {
+    width: 180px;
+    padding: 8px 10px;
+  }
 }
 .stat-row {
   display: grid;

@@ -1,4 +1,4 @@
-import { DEFAULT_TEAMS, FORMAT_CONFIGS, sanitizeTeam } from '/shared/presets.js';
+import { DEFAULT_TEAMS, FORMAT_CONFIGS, CELEBRATION_LABELS, sanitizeTeam } from '/shared/presets.js';
 import { FootballEngine } from '/shared/FootballEngine.js';
 import { PenaltyEngine } from '/shared/PenaltyEngine.js';
 import { StadiumRenderer } from './renderer3d.js';
@@ -6,7 +6,7 @@ import { StadiumAudio } from './audio.js';
 import { InputController } from './input.js';
 import { BroadcastHUD } from './hud.js';
 
-const STORAGE_KEY = 'office_fc_custom_teams_v2';
+const STORAGE_KEY = 'office_fc_custom_teams_v3';
 
 class OfficeFCApp {
   constructor() {
@@ -339,6 +339,9 @@ class OfficeFCApp {
 
     const tbody = document.getElementById('ed-roster-body');
     tbody.innerHTML = '';
+    const celebOptsHtml = Object.entries(CELEBRATION_LABELS)
+      .map(([k, lbl]) => `<option value="${k}">${lbl}</option>`)
+      .join('');
     team.roster.forEach((p, i) => {
       const tr = document.createElement('tr');
       const roleTag = p.role || (i === 0 ? 'GK' : i <= 4 ? 'DEF' : i <= 7 ? 'MID' : 'FWD');
@@ -349,7 +352,9 @@ class OfficeFCApp {
         <td><input type="number" class="ed-p-pace" data-idx="${i}" value="${p.pace}" min="55" max="96"></td>
         <td><input type="number" class="ed-p-shoot" data-idx="${i}" value="${p.shoot}" min="55" max="96"></td>
         <td><input type="number" class="ed-p-pass" data-idx="${i}" value="${p.pass}" min="55" max="96"></td>
+        <td><select class="ed-p-celeb" data-idx="${i}">${celebOptsHtml}</select></td>
       `;
+      tr.querySelector('.ed-p-celeb').value = p.celebration || 'knee_slide';
       tbody.appendChild(tr);
     });
   }
@@ -423,15 +428,18 @@ class OfficeFCApp {
     const paceEls = document.querySelectorAll('.ed-p-pace');
     const shootEls = document.querySelectorAll('.ed-p-shoot');
     const passEls = document.querySelectorAll('.ed-p-pass');
+    const celebEls = document.querySelectorAll('.ed-p-celeb');
 
     for (let i = 0; i < 11; i++) {
       roster.push({
+        ...old.roster[i],
         name: nameEls[i]?.value || old.roster[i].name,
         number: Number(numEls[i]?.value) || old.roster[i].number,
         role: old.roster[i].role,
         pace: Number(paceEls[i]?.value) || 80,
         shoot: Number(shootEls[i]?.value) || 78,
         pass: Number(passEls[i]?.value) || 80,
+        celebration: celebEls[i]?.value || old.roster[i].celebration,
       });
     }
 

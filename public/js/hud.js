@@ -64,9 +64,10 @@ export class BroadcastHUD {
     this.elGoalTeam.textContent = info.teamName;
     this.elGoalTeam.style.color = teamColor || '#00f5a0';
     this.elGoalScorer.textContent = `${info.scorerName} #${info.scorerNumber}`;
-    const assistText = info.assistName ? ` • Assist: ${info.assistName}` : '';
+    const assistText = info.assistName ? ` • ${info.assistName}` : '';
+    const celebText = info.celebrationLabel ? ` • ${info.celebrationLabel}` : '';
     const ogText = info.isOwnGoal ? ' (OG)' : '';
-    this.elGoalMeta.textContent = `${info.minute}${ogText}${assistText} • ${info.speedKmh} km/h`;
+    this.elGoalMeta.textContent = `${info.minute}${ogText}${assistText}${celebText} • ${info.speedKmh} km/h`;
     this.elGoalBanner.classList.add('visible');
     clearTimeout(this.goalTimeout);
     this.goalTimeout = setTimeout(() => {

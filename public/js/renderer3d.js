@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { SKIN_TONES, HAIR_COLORS } from '/shared/presets.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { SKIN_TONES, HAIR_COLORS, PLAY_STYLES } from '/shared/presets.js';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -27,14 +28,14 @@ export class StadiumRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.14;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 420);
 
     this.cameraModes = ['tele', 'coop', 'pro'];
     this.cameraModeIndex = 0;
-    this.stadiumTime = 'night'; // 'night' | 'day'
+    this.stadiumTime = 'night';
     this.myTeamIndex = 0;
 
     // Camera smooth state
@@ -42,11 +43,16 @@ export class StadiumRenderer {
     this.camPosCurrent = new THREE.Vector3(0, 26, 36);
     this.shakeIntensity = 0;
 
+    // Blender-authored sculpted 3D footballer GLB template
+    this.playerTemplate = null;
+    this.templateLoaded = false;
+    this._loadBlenderFootballerModel();
+
     // World groups
     this.stadiumGroup = new THREE.Group();
     this.scene.add(this.stadiumGroup);
 
-    this.playerMeshes = new Map(); // id -> { root, torso, leftLeg, rightLeg, leftArm, rightArm, head, shadow, nameplateEl, interp }
+    this.playerMeshes = new Map();
     this.builtPitchKey = '';
     this.builtRosterKey = '';
 
@@ -86,7 +92,6 @@ export class StadiumRenderer {
     // Lights
     this.hemiLight = null;
     this.sunLight = null;
-    this.floodLights = [];
 
     this._initLights();
     this._initBall();
@@ -100,6 +105,29 @@ export class StadiumRenderer {
       this.renderer.setSize(w, h);
     };
     window.addEventListener('resize', this._onResize);
+  }
+
+  _loadBlenderFootballerModel() {
+    const loader = new GLTFLoader();
+    loader.load(
+      '/assets/models/footballer.glb',
+      (gltf) => {
+        this.playerTemplate = gltf.scene;
+        this.playerTemplate.traverse((obj) => {
+          if (obj.isMesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = false;
+          }
+        });
+        this.templateLoaded = true;
+        // Force clean swap from any early placeholder to the sculpted Blender model
+        this.builtRosterKey = '';
+      },
+      undefined,
+      (err) => {
+        console.warn('Could not load Blender footballer.glb, using fallback rig:', err);
+      }
+    );
   }
 
   dispose() {
@@ -132,16 +160,16 @@ export class StadiumRenderer {
 
   triggerGoalFlash(teamName, colorHex) {
     this.crowdExcitement = 1.0;
-    this.ledGoalTimer = 3.2;
+    this.ledGoalTimer = 3.6;
     this.triggerCameraShake(0.85);
     this._drawLedBanner(`GOOOAL!!  ${teamName.toUpperCase()}  •  OFFICE FC  •  GOOOAL!!`, colorHex || '#00f5a0');
   }
 
   _initLights() {
-    this.hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x1a381d, 0.72);
+    this.hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x1a381d, 0.78);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff6e5, 1.55);
+    this.sunLight = new THREE.DirectionalLight(0xfff6e5, 1.65);
     this.sunLight.position.set(28, 56, 32);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = 2048;
@@ -156,9 +184,9 @@ export class StadiumRenderer {
     this.sunLight.shadow.bias = -0.0005;
     this.scene.add(this.sunLight);
 
-    const fillLight = new THREE.DirectionalLight(0x88b4ff, 0.45);
-    fillLight.position.set(-34, 38, -28);
-    this.scene.add(fillLight);
+    const rimLight = new THREE.DirectionalLight(0x88c0ff, 0.58);
+    rimLight.position.set(-34, 38, -28);
+    this.scene.add(rimLight);
 
     this._applyLightingMood();
   }
@@ -169,17 +197,17 @@ export class StadiumRenderer {
       this.scene.fog = new THREE.Fog(0x73b3ec, 115, 290);
       this.hemiLight.color.setHex(0xdff2ff);
       this.hemiLight.groundColor.setHex(0x2a5229);
-      this.hemiLight.intensity = 0.92;
+      this.hemiLight.intensity = 0.95;
       this.sunLight.color.setHex(0xfff5dc);
       this.sunLight.intensity = 1.75;
     } else {
       this.scene.background = new THREE.Color(0x071020);
       this.scene.fog = new THREE.Fog(0x081326, 105, 275);
-      this.hemiLight.color.setHex(0x7fb4ff);
-      this.hemiLight.groundColor.setHex(0x112b17);
-      this.hemiLight.intensity = 0.72;
-      this.sunLight.color.setHex(0xf5f9ff);
-      this.sunLight.intensity = 1.65;
+      this.hemiLight.color.setHex(0x84b9ff);
+      this.hemiLight.groundColor.setHex(0x133019);
+      this.hemiLight.intensity = 0.78;
+      this.sunLight.color.setHex(0xf7faff);
+      this.sunLight.intensity = 1.68;
     }
   }
 
@@ -191,7 +219,6 @@ export class StadiumRenderer {
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(0, 0, 256, 128);
 
-    // Classic modern match-ball geometric pattern
     const accents = ['#111827', '#00d4ff', '#111827', '#1e293b'];
     for (let y = 16; y < 128; y += 36) {
       for (let x = 16; x < 256; x += 44) {
@@ -232,7 +259,6 @@ export class StadiumRenderer {
     this.ballShadow.position.y = 0.02;
     this.scene.add(this.ballShadow);
 
-    // Shot trail ribbon
     const trailGeo = new THREE.BufferGeometry();
     const positions = new Float32Array(18 * 3);
     trailGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -247,7 +273,6 @@ export class StadiumRenderer {
   }
 
   _initCursors() {
-    // Active human player glowing broadcast ring
     const ringGeo = new THREE.RingGeometry(0.68, 0.92, 32);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0x00f5a0,
@@ -261,7 +286,6 @@ export class StadiumRenderer {
     this.activeRing.position.y = 0.03;
     this.scene.add(this.activeRing);
 
-    // Directional chevron attached to active ring
     const triShape = new THREE.Shape();
     triShape.moveTo(1.38, 0);
     triShape.lineTo(0.95, 0.28);
@@ -276,7 +300,6 @@ export class StadiumRenderer {
     this.activeArrow.position.y = 0.035;
     this.scene.add(this.activeArrow);
 
-    // Next-switch subtle indicator ring
     this.nextSwitchRing = new THREE.Mesh(
       new THREE.RingGeometry(0.58, 0.74, 24),
       new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.36, depthWrite: false })
@@ -285,7 +308,6 @@ export class StadiumRenderer {
     this.nextSwitchRing.position.y = 0.025;
     this.scene.add(this.nextSwitchRing);
 
-    // Opponent active player ring (in multiplayer)
     this.oppRing = new THREE.Mesh(
       new THREE.RingGeometry(0.66, 0.86, 28),
       new THREE.MeshBasicMaterial({ color: 0xff4d6d, side: THREE.DoubleSide, transparent: true, opacity: 0.72, depthWrite: false })
@@ -294,7 +316,7 @@ export class StadiumRenderer {
     this.oppRing.position.y = 0.028;
     this.scene.add(this.oppRing);
 
-    // === Penalty Shootout 3D Aim Reticle (faces -X toward behind-kicker camera) ===
+    // Penalty Shootout 3D Aim Reticle
     this.penaltyAimGroup = new THREE.Group();
     this.penaltyAimRingMat = new THREE.MeshBasicMaterial({
       color: 0x00f5a0,
@@ -313,7 +335,7 @@ export class StadiumRenderer {
     this.penaltyAimGroup.visible = false;
     this.scene.add(this.penaltyAimGroup);
 
-    // === Penalty Goalkeeper Dive Zone Preview (visible ONLY to defending player!) ===
+    // Penalty Goalkeeper Dive Zone Preview
     this.penaltyGkTargetMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       side: THREE.DoubleSide,
@@ -336,7 +358,6 @@ export class StadiumRenderer {
     c.height = H;
     const ctx = c.getContext('2d');
 
-    // Alternating lush stadium grass stripes
     const stripes = 18;
     const sw = W / stripes;
     for (let i = 0; i < stripes; i++) {
@@ -344,7 +365,6 @@ export class StadiumRenderer {
       ctx.fillRect(i * sw, 0, sw + 1, H);
     }
 
-    // Subtle organic grass micro-grain
     ctx.fillStyle = 'rgba(255,255,255,0.025)';
     for (let i = 0; i < 6500; i++) {
       ctx.fillRect(Math.random() * W, Math.random() * H, 2, 2);
@@ -354,7 +374,6 @@ export class StadiumRenderer {
       ctx.fillRect(Math.random() * W, Math.random() * H, 2, 2);
     }
 
-    // Crisp stadium paint lines
     const marginX = 76;
     const marginY = 64;
     const pw = W - marginX * 2;
@@ -366,10 +385,8 @@ export class StadiumRenderer {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
     ctx.lineWidth = 5;
 
-    // Outer boundary
     ctx.strokeRect(marginX, marginY, pw, ph);
 
-    // Halfway line & center circle
     ctx.beginPath();
     ctx.moveTo(W / 2, marginY);
     ctx.lineTo(W / 2, H - marginY);
@@ -383,33 +400,29 @@ export class StadiumRenderer {
     ctx.arc(W / 2, H / 2, 7, 0, Math.PI * 2);
     ctx.fill();
 
-    // Penalty boxes & 6-yard boxes on both ends
     const penW = pitch.penaltyDepth * sx;
     const penH = pitch.penaltyWidth * sz;
     const sixW = penW * 0.36;
     const sixH = penH * 0.48;
 
-    // Left box
     ctx.strokeRect(marginX, H / 2 - penH / 2, penW, penH);
     ctx.strokeRect(marginX, H / 2 - sixH / 2, sixW, sixH);
     ctx.beginPath();
-    ctx.arc(marginX + penW * 0.72, H / 2, 6, 0, Math.PI * 2);
+    ctx.arc(marginX + penW * 0.68, H / 2, 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(marginX + penW * 0.72, H / 2, pitch.centerRadius * 0.85 * sx, -0.68, 0.68);
+    ctx.arc(marginX + penW * 0.68, H / 2, pitch.centerRadius * 0.85 * sx, -0.68, 0.68);
     ctx.stroke();
 
-    // Right box
     ctx.strokeRect(W - marginX - penW, H / 2 - penH / 2, penW, penH);
     ctx.strokeRect(W - marginX - sixW, H / 2 - sixH / 2, sixW, sixH);
     ctx.beginPath();
-    ctx.arc(W - marginX - penW * 0.72, H / 2, 6, 0, Math.PI * 2);
+    ctx.arc(W - marginX - penW * 0.68, H / 2, 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(W - marginX - penW * 0.72, H / 2, pitch.centerRadius * 0.85 * sx, Math.PI - 0.68, Math.PI + 0.68);
+    ctx.arc(W - marginX - penW * 0.68, H / 2, pitch.centerRadius * 0.85 * sx, Math.PI - 0.68, Math.PI + 0.68);
     ctx.stroke();
 
-    // Corner arcs
     const cr = 1.4 * sx;
     const corners = [
       [marginX, marginY, 0, Math.PI / 2],
@@ -480,7 +493,6 @@ export class StadiumRenderer {
   }
 
   _rebuildStadium(pitch, teams) {
-    // Clear existing stadium meshes
     while (this.stadiumGroup.children.length > 0) {
       const child = this.stadiumGroup.children.pop();
       if (child.geometry) child.geometry.dispose();
@@ -492,7 +504,6 @@ export class StadiumRenderer {
     const halfLen = pitch.length * 0.5;
     const halfWid = pitch.width * 0.5;
 
-    // 1. Pitch plane with apron margin matching canvas texture
     const { tex, apronScaleX, apronScaleZ } = this._createPitchTexture(pitch);
     const pitchPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(pitch.length * apronScaleX, pitch.width * apronScaleZ),
@@ -502,7 +513,6 @@ export class StadiumRenderer {
     pitchPlane.receiveShadow = true;
     this.stadiumGroup.add(pitchPlane);
 
-    // Outer stadium apron concrete deck
     const apron = new THREE.Mesh(
       new THREE.PlaneGeometry(pitch.length + 52, pitch.width + 46),
       new THREE.MeshStandardMaterial({ color: 0x162231, roughness: 0.95 })
@@ -512,7 +522,6 @@ export class StadiumRenderer {
     apron.receiveShadow = true;
     this.stadiumGroup.add(apron);
 
-    // 2. Both 3D Goals with posts, crossbar, stanchions, and checkered rippling nets
     const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.28, metalness: 0.25 });
     const netTex = this._createNetTexture();
     const netMat = new THREE.MeshStandardMaterial({
@@ -549,7 +558,6 @@ export class StadiumRenderer {
       crossbar.castShadow = true;
       goalGroup.add(crossbar);
 
-      // Rear support frame
       const backX = gx + side * gd;
       const backBar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, gw, 8), postMat);
       backBar.rotation.x = Math.PI / 2;
@@ -567,7 +575,6 @@ export class StadiumRenderer {
         goalGroup.add(backPost);
       }
 
-      // Back net mesh (subdivided so we can ripple it on goals!)
       const backNet = new THREE.Mesh(new THREE.PlaneGeometry(gw, gh, 10, 6), netMat);
       backNet.position.set(backX, gh / 2, 0);
       backNet.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
@@ -575,7 +582,6 @@ export class StadiumRenderer {
       this.netMeshes.push(backNet);
       goalGroup.add(backNet);
 
-      // Top & Side nets
       const topNet = new THREE.Mesh(new THREE.PlaneGeometry(gd, gw), netMat);
       topNet.rotation.x = Math.PI / 2;
       topNet.position.set(gx + side * (gd / 2), gh, 0);
@@ -590,7 +596,6 @@ export class StadiumRenderer {
       this.stadiumGroup.add(goalGroup);
     }
 
-    // 3. Corner Flags
     const poleMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
     const flagMat = new THREE.MeshStandardMaterial({ color: 0xffd100, side: THREE.DoubleSide });
     for (const sx of [-1, 1]) {
@@ -606,7 +611,6 @@ export class StadiumRenderer {
       }
     }
 
-    // 4. Glowing LED Perimeter Advertising Boards
     this.ledBannerCanvas = document.createElement('canvas');
     this.ledBannerCanvas.width = 1024;
     this.ledBannerCanvas.height = 96;
@@ -620,12 +624,10 @@ export class StadiumRenderer {
     );
 
     this.ledBoardMat = new THREE.MeshBasicMaterial({ map: this.ledBannerTexture });
-    // Far sideline LED board (-Z)
     const ledNorth = new THREE.Mesh(new THREE.BoxGeometry(pitch.length + 6, 1.15, 0.35), this.ledBoardMat);
     ledNorth.position.set(0, 0.58, -halfWid - 3.6);
     this.stadiumGroup.add(ledNorth);
 
-    // Left & right endline LED boards (with gaps behind goals)
     const segW = (pitch.width - pitch.goalWidth) * 0.48;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
@@ -635,7 +637,6 @@ export class StadiumRenderer {
       }
     }
 
-    // 5. Tiered Stadium Grandstands & Roof Canopies (North, West, East full height; South low so Broadcast Tele camera has clean view!)
     const standMat = new THREE.MeshStandardMaterial({ color: 0x1b2738, roughness: 0.85 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.35 });
     const homeBannerMat = new THREE.MeshStandardMaterial({ color: teams[0].primaryColor, roughness: 0.5 });
@@ -664,10 +665,9 @@ export class StadiumRenderer {
         mesh.receiveShadow = true;
         g.add(mesh);
 
-        // Populate GPU-instanced fans along this tier
         const fanCount = Math.floor(len / 1.55);
         for (let f = 0; f < fanCount; f++) {
-          if (Math.random() < 0.16) continue; // realistic small gaps
+          if (Math.random() < 0.16) continue;
           const localPos = new THREE.Vector3(
             -len / 2 + 1.2 + f * 1.55 + (Math.random() - 0.5) * 0.4,
             1.65 + t * tierH,
@@ -681,12 +681,10 @@ export class StadiumRenderer {
         }
       }
 
-      // Team-colored front fascia ribbon
       const fascia = new THREE.Mesh(new THREE.BoxGeometry(len, 0.75, 0.25), bannerMat);
       fascia.position.set(0, 0.95, 0.92);
       g.add(fascia);
 
-      // Stadium overhanging roof canopy
       if (hasRoof) {
         const roofDepth = tiers * 1.85 + 3.5;
         const roof = new THREE.Mesh(new THREE.BoxGeometry(len + 2, 0.45, roofDepth), roofMat);
@@ -694,7 +692,6 @@ export class StadiumRenderer {
         roof.rotation.x = 0.08;
         g.add(roof);
 
-        // Glowing stadium under-roof light strip
         const strip = new THREE.Mesh(
           new THREE.BoxGeometry(len - 2, 0.2, 0.35),
           new THREE.MeshBasicMaterial({ color: 0xe0f2fe })
@@ -706,14 +703,10 @@ export class StadiumRenderer {
       this.stadiumGroup.add(g);
     };
 
-    // North Stand (main broadcast backdrop!)
     addStand(0, -halfWid - 7.5, pitch.length + 14, 7, 0, homeBannerMat, true);
-    // West Stand (behind left goal)
     addStand(-halfLen - 8.5, 0, pitch.width + 10, 6, Math.PI / 2, homeBannerMat, true);
-    // East Stand (behind right goal)
     addStand(halfLen + 8.5, 0, pitch.width + 10, 6, -Math.PI / 2, awayBannerMat, true);
 
-    // 6. GPU-Instanced Animated Crowd (Single Draw Call -> Blazing 60 FPS!)
     if (crowdPositions.length > 0) {
       const fanGeo = new THREE.BoxGeometry(0.56, 0.86, 0.42);
       const fanMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
@@ -739,7 +732,6 @@ export class StadiumRenderer {
       this.stadiumGroup.add(this.crowdMesh);
     }
 
-    // 7. Four Iconic Corner Floodlight Towers
     const towerMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.45 });
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xf8fbff });
     for (const sx of [-1, 1]) {
@@ -758,31 +750,38 @@ export class StadiumRenderer {
     }
   }
 
-  _createJerseyTexture(primaryHex, secondaryHex, number) {
+  _createBackNumberTexture(primaryHex, secondaryHex, name, number) {
     const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
+    c.width = 256;
+    c.height = 256;
     const ctx = c.getContext('2d');
     ctx.fillStyle = primaryHex;
-    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillRect(0, 0, 256, 256);
 
-    // Athletic chest & collar stripe accent
-    ctx.fillStyle = secondaryHex;
-    ctx.fillRect(0, 0, 128, 16);
-    ctx.fillRect(0, 108, 128, 12);
-    ctx.globalAlpha = 0.25;
-    ctx.fillRect(46, 16, 36, 92);
-    ctx.globalAlpha = 1.0;
+    // Subtle jersey fabric weave lines
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    for (let x = 0; x < 256; x += 18) {
+      ctx.fillRect(x, 0, 5, 256);
+    }
 
-    // Crisp jersey number
-    ctx.font = '900 54px "Segoe UI", system-ui, sans-serif';
+    // Legend Name above number (authentic FIFA / eFootball kit printing!)
+    const displayName = String(name || '').toUpperCase().slice(0, 12);
+    ctx.font = '900 32px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = secondaryHex;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(number), 64, 66);
+    ctx.fillText(displayName, 128, 46);
+
+    // Bold back jersey number with subtle outline
+    ctx.font = '900 138px "Segoe UI", system-ui, sans-serif';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.strokeText(String(number), 128, 158);
+    ctx.fillText(String(number), 128, 158);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
     return tex;
   }
 
@@ -792,96 +791,98 @@ export class StadiumRenderer {
     const jerseyColor = isGk ? teamStyle.gkColor : teamStyle.primaryColor;
     const accentColor = isGk ? '#111827' : teamStyle.secondaryColor;
     const shortsColor = isGk ? '#111827' : teamStyle.shortsColor;
-    const skinHex = SKIN_TONES[p.seed % SKIN_TONES.length];
-    const hairHex = HAIR_COLORS[(p.seed >> 2) % HAIR_COLORS.length];
+    const skinHex = p.skin || SKIN_TONES[p.seed % SKIN_TONES.length];
+    const hairHex = p.hairC || HAIR_COLORS[(p.seed >> 2) % HAIR_COLORS.length];
+    const bootAccentHex = p.bootC || '#00f5a0';
+    const hairStyle = p.hair || 'short';
+    const hasBeard = Boolean(p.beard);
 
-    const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.65 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.8 });
-    const jerseyTex = this._createJerseyTexture(jerseyColor, accentColor, p.number);
-    const jerseyMat = new THREE.MeshStandardMaterial({ map: jerseyTex, roughness: 0.55 });
-    const sleeveMat = new THREE.MeshStandardMaterial({ color: jerseyColor, roughness: 0.55 });
-    const shortsMat = new THREE.MeshStandardMaterial({ color: shortsColor, roughness: 0.65 });
-    const sockMat = new THREE.MeshStandardMaterial({ color: jerseyColor, roughness: 0.7 });
-    const bootMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.35 });
-    const gloveMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+    const matJersey = new THREE.MeshStandardMaterial({ color: jerseyColor, roughness: 0.56, metalness: 0.03 });
+    const matTrim = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.48, metalness: 0.06 });
+    const matShorts = new THREE.MeshStandardMaterial({ color: shortsColor, roughness: 0.65, metalness: 0.02 });
+    const matSocks = new THREE.MeshStandardMaterial({ color: jerseyColor, roughness: 0.70, metalness: 0.0 });
+    const matSkin = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.58, metalness: 0.0 });
+    const matHair = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.72, metalness: 0.02 });
+    const matBoot = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.34, metalness: 0.22 });
+    const matBootAccent = new THREE.MeshStandardMaterial({ color: bootAccentHex, roughness: 0.30, metalness: 0.25 });
+    const matGlove = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42, metalness: 0.04 });
+    const matBackNum = new THREE.MeshStandardMaterial({
+      map: this._createBackNumberTexture(jerseyColor, accentColor, p.name, p.number),
+      roughness: 0.55,
+      metalness: 0.02,
+    });
 
-    // Articulated body container (lets us tilt/dive/slide the whole character!)
-    const body = new THREE.Group();
-    root.add(body);
+    // Character container scaled by realistic legend height & athletic build!
+    const modelWrap = new THREE.Group();
+    const hScale = p.h || 1.0;
+    const bScale = p.b || 1.0;
+    modelWrap.scale.set(bScale, hScale, bScale);
+    root.add(modelWrap);
 
-    // Torso
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.68, 0.32), jerseyMat);
-    torso.position.y = 1.16;
-    torso.castShadow = true;
-    body.add(torso);
+    let joints = {};
+    let isBlenderRig = false;
 
-    // Shorts pelvis
-    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.28, 0.30), shortsMat);
-    pelvis.position.y = 0.76;
-    pelvis.castShadow = true;
-    body.add(pelvis);
+    if (this.playerTemplate) {
+      // === CLONE REAL BLENDER-SCULPTED RIGGED FOOTBALLER (.glb) ===
+      const clone = this.playerTemplate.clone(true);
+      modelWrap.add(clone);
+      isBlenderRig = true;
 
-    // Head + Hair
-    const head = new THREE.Group();
-    head.position.y = 1.69;
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), skinMat);
-    skull.castShadow = true;
-    head.add(skull);
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.215, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      hairMat
-    );
-    hair.position.y = 0.03;
-    head.add(hair);
-    body.add(head);
+      // Apply per-legend materials, hairstyle toggles, beard toggle, & GK gloves!
+      clone.traverse((obj) => {
+        const n = obj.name || '';
+        // Hair style visibility
+        if (n === 'Hair_Short') obj.visible = hairStyle === 'short';
+        else if (n === 'Hair_Wavy') obj.visible = hairStyle === 'wavy';
+        else if (n === 'Hair_Spiky') obj.visible = hairStyle === 'spiky';
+        else if (n === 'Hair_Long') obj.visible = hairStyle === 'long';
+        else if (n === 'Hair_Afro') obj.visible = hairStyle === 'afro';
+        else if (n === 'FacialHair_Beard') obj.visible = hasBeard;
+        else if (n === 'GKGlove_L' || n === 'GKGlove_R') obj.visible = isGk;
+        else if (n === 'HandMesh_L' || n === 'HandMesh_R') obj.visible = !isGk;
 
-    // Left & Right Legs (pivoted at hip!)
-    const makeLeg = (sideX) => {
-      const pivot = new THREE.Group();
-      pivot.position.set(sideX, 0.72, 0);
-      const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.32, 0.2), shortsMat);
-      thigh.position.y = -0.14;
-      pivot.add(thigh);
-      const shin = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.32, 0.16), sockMat);
-      shin.position.y = -0.44;
-      shin.castShadow = true;
-      pivot.add(shin);
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.28), bootMat);
-      boot.position.set(0, -0.64, 0.05);
-      pivot.add(boot);
-      return pivot;
-    };
-    const leftLeg = makeLeg(-0.14);
-    const rightLeg = makeLeg(0.14);
-    body.add(leftLeg);
-    body.add(rightLeg);
+        if (obj.isMesh && obj.material) {
+          const mn = obj.material.name || '';
+          if (mn.includes('Mat_Jersey')) obj.material = matJersey;
+          else if (mn.includes('Mat_Trim')) obj.material = matTrim;
+          else if (mn.includes('Mat_Shorts')) obj.material = matShorts;
+          else if (mn.includes('Mat_Socks')) obj.material = matSocks;
+          else if (mn.includes('Mat_Skin')) obj.material = matSkin;
+          else if (mn.includes('Mat_Hair')) obj.material = matHair;
+          else if (mn.includes('Mat_BootAccent')) obj.material = matBootAccent;
+          else if (mn.includes('Mat_Boot')) obj.material = matBoot;
+          else if (mn.includes('Mat_Glove')) obj.material = matGlove;
+          else if (mn.includes('Mat_BackNumber')) obj.material = matBackNum;
+        }
+      });
 
-    // Left & Right Arms (pivoted at shoulder!)
-    const makeArm = (sideX) => {
-      const pivot = new THREE.Group();
-      pivot.position.set(sideX, 1.44, 0);
-      const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.24, 0.16), sleeveMat);
-      sleeve.position.y = -0.10;
-      pivot.add(sleeve);
-      const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.30, 0.13), isGk ? sleeveMat : skinMat);
-      forearm.position.y = -0.34;
-      pivot.add(forearm);
-      if (isGk) {
-        const glove = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.14, 0.16), gloveMat);
-        glove.position.y = -0.52;
-        pivot.add(glove);
+      const jNames = [
+        'Pelvis', 'Spine', 'Chest', 'Neck', 'Head',
+        'Shoulder_L', 'Elbow_L', 'Hand_L',
+        'Shoulder_R', 'Elbow_R', 'Hand_R',
+        'Hip_L', 'Knee_L', 'Ankle_L',
+        'Hip_R', 'Knee_R', 'Ankle_R',
+      ];
+      for (const jn of jNames) {
+        joints[jn] = clone.getObjectByName(jn) || null;
       }
-      return pivot;
-    };
-    const leftArm = makeArm(-0.35);
-    const rightArm = makeArm(0.35);
-    body.add(leftArm);
-    body.add(rightArm);
+    } else {
+      // Ultra-light temporary fallback only during the ~20ms while GLB downloads
+      const body = new THREE.Group();
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.52, 6, 12), matJersey);
+      torso.position.y = 1.15;
+      body.add(torso);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), matSkin);
+      head.position.y = 1.68;
+      body.add(head);
+      modelWrap.add(body);
+      joints.Pelvis = body;
+    }
 
     // Soft ground shadow disc
     const shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.48, 16),
-      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false })
+      new THREE.CircleGeometry(0.50, 18),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.36, depthWrite: false })
     );
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.015;
@@ -889,7 +890,6 @@ export class StadiumRenderer {
 
     this.scene.add(root);
 
-    // Clean floating HTML nameplate (only shown for active player / ball carrier / opponent active)
     const nameplateEl = document.createElement('div');
     nameplateEl.className = 'player-nameplate';
     nameplateEl.innerHTML = `<span class="np-num">${p.number}</span><span class="np-name"></span>`;
@@ -898,14 +898,372 @@ export class StadiumRenderer {
 
     return {
       root,
-      body,
-      leftLeg,
-      rightLeg,
-      leftArm,
-      rightArm,
+      modelWrap,
+      joints,
+      isBlenderRig,
+      basePelvisY: joints.Pelvis ? joints.Pelvis.position.y : 0.95,
       nameplateEl,
       interp: { x: p.x, z: p.z, facing: p.facing },
     };
+  }
+
+  _animateBlenderRig(entry, p, nowSec) {
+    const j = entry.joints;
+    if (!entry.isBlenderRig || !j.Pelvis) return;
+
+    const st = PLAY_STYLES[p.style] || PLAY_STYLES.power_athlete;
+
+    // Reset baseline joint transforms cleanly each frame
+    j.Pelvis.position.set(0, entry.basePelvisY, 0);
+    j.Pelvis.rotation.set(0, 0, 0);
+    if (j.Spine) j.Spine.rotation.set(0, 0, 0);
+    if (j.Chest) j.Chest.rotation.set(0, 0, 0);
+    if (j.Neck) j.Neck.rotation.set(0, 0, 0);
+    if (j.Head) j.Head.rotation.set(0, 0, 0);
+
+    for (const s of ['L', 'R']) {
+      if (j[`Shoulder_${s}`]) j[`Shoulder_${s}`].rotation.set(0, 0, 0);
+      if (j[`Elbow_${s}`]) j[`Elbow_${s}`].rotation.set(0, 0, 0);
+      if (j[`Hip_${s}`]) j[`Hip_${s}`].rotation.set(0, 0, 0);
+      if (j[`Knee_${s}`]) j[`Knee_${s}`].rotation.set(0, 0, 0);
+      if (j[`Ankle_${s}`]) j[`Ankle_${s}`].rotation.set(0, 0, 0);
+    }
+
+    // === 1. REALISTIC BIOMECHANICAL RUNNING & SPRINTING (INDIVIDUAL PLAY STYLES!) ===
+    if (p.anim === 'jog' || p.anim === 'sprint') {
+      const isSprint = p.anim === 'sprint';
+      const phase = p.animT * (isSprint ? 1.18 : 1.05) * st.strideFreq;
+      const legAmp = isSprint ? 0.96 : 0.56;
+
+      const sinP = Math.sin(phase);
+      const cosP = Math.cos(phase);
+
+      // Pelvis vertical bounce & subtle athletic hip roll
+      j.Pelvis.position.y = entry.basePelvisY + Math.abs(cosP) * (isSprint ? 0.095 : 0.048) - (p.style === 'low_gravity' ? 0.04 : 0);
+      j.Pelvis.rotation.z = sinP * (p.style === 'flair_maestro' ? 0.11 : 0.055);
+      j.Pelvis.rotation.y = sinP * 0.14;
+
+      // Individual Playing Style Posture!
+      const lean = st.torsoLean + (isSprint ? 0.14 : 0.04);
+      if (j.Spine) {
+        j.Spine.rotation.x = lean * 0.55;
+        j.Spine.rotation.y = -sinP * 0.18; // natural counter-rotation!
+      }
+      if (j.Chest) {
+        j.Chest.rotation.x = lean * 0.45;
+        j.Chest.rotation.y = -sinP * 0.14;
+        if (p.style === 'flair_maestro') {
+          j.Chest.rotation.z = -sinP * 0.08; // Ronaldinho / Zidane gliding shoulder sway!
+        }
+      }
+      if (j.Head) {
+        j.Head.rotation.x = -lean * 0.65; // keep eyes locked level on the pitch!
+        if (p.style === 'deep_playmaker') {
+          j.Head.rotation.y = Math.sin(nowSec * 2.4 + p.id) * 0.24; // Xavi / Pirlo scanning!
+        }
+      }
+
+      // Legs with realistic Knee Flexion on recovery phase (heel kicks back instead of stiff rods!)
+      const leftHipX = sinP * legAmp;
+      const rightHipX = -sinP * legAmp;
+      const leftKneeBend = Math.max(0.12, Math.sin(phase - 1.15) * (isSprint ? 1.25 : 0.78) + (isSprint ? 0.35 : 0.18));
+      const rightKneeBend = Math.max(0.12, Math.sin(phase + Math.PI - 1.15) * (isSprint ? 1.25 : 0.78) + (isSprint ? 0.35 : 0.18));
+
+      j.Hip_L.rotation.x = leftHipX;
+      j.Knee_L.rotation.x = leftKneeBend;
+      j.Ankle_L.rotation.x = -leftKneeBend * 0.32;
+
+      j.Hip_R.rotation.x = rightHipX;
+      j.Knee_R.rotation.x = rightKneeBend;
+      j.Ankle_R.rotation.x = -rightKneeBend * 0.32;
+
+      // Arms pumping naturally with bent elbows + style-specific arm carry
+      const armSpread = p.style === 'low_gravity' ? 0.34 : p.style === 'flair_maestro' ? 0.28 : 0.14;
+      const armSwing = isSprint ? 0.85 : 0.52;
+      j.Shoulder_L.rotation.set(-sinP * armSwing, 0, armSpread);
+      j.Elbow_L.rotation.x = -(isSprint ? 1.25 : 0.82) - Math.max(0, -sinP) * 0.35;
+
+      j.Shoulder_R.rotation.set(sinP * armSwing, 0, -armSpread);
+      j.Elbow_R.rotation.x = -(isSprint ? 1.25 : 0.82) - Math.max(0, sinP) * 0.35;
+      return;
+    }
+
+    // === 2. REALISTIC ATHLETIC KICKING BIOMECHANICS ===
+    if (p.anim === 'kick') {
+      // Plant left leg, whip right leg through with counter-twisting chest & balance arm!
+      const isPower = p.style === 'power_athlete';
+      j.Pelvis.position.y = entry.basePelvisY - 0.04;
+      j.Pelvis.rotation.y = 0.28;
+      if (j.Spine) {
+        j.Spine.rotation.x = -0.14;
+        j.Spine.rotation.y = -0.34;
+        j.Spine.rotation.z = 0.16;
+      }
+      j.Hip_L.rotation.x = 0.25;
+      j.Knee_L.rotation.x = 0.26;
+      j.Hip_R.rotation.x = isPower ? -1.38 : -1.12;
+      j.Knee_R.rotation.x = isPower ? 0.22 : 0.42;
+      j.Ankle_R.rotation.x = 0.48; // locked laces strike!
+
+      j.Shoulder_L.rotation.set(-0.65, 0, 0.85);
+      j.Elbow_L.rotation.x = -0.65;
+      j.Shoulder_R.rotation.set(0.75, 0, -0.35);
+      j.Elbow_R.rotation.x = -0.85;
+      return;
+    }
+
+    // === 3. SLIDE TACKLE ===
+    if (p.anim === 'slide') {
+      j.Pelvis.position.y = 0.34;
+      j.Pelvis.rotation.x = -1.18;
+      j.Pelvis.rotation.z = 0.22;
+      if (j.Spine) j.Spine.rotation.x = 0.35;
+      if (j.Head) j.Head.rotation.x = 0.55;
+      j.Hip_R.rotation.x = -0.35;
+      j.Knee_R.rotation.x = 0.08;
+      j.Hip_L.rotation.x = 0.42;
+      j.Knee_L.rotation.x = 1.45;
+      j.Shoulder_L.rotation.set(0.3, 0, 0.85);
+      j.Elbow_L.rotation.x = -0.5;
+      j.Shoulder_R.rotation.set(-0.4, 0, -0.75);
+      j.Elbow_R.rotation.x = -0.5;
+      return;
+    }
+
+    // === 4. STANDING TACKLE LUNGE ===
+    if (p.anim === 'tackle') {
+      j.Pelvis.position.y = entry.basePelvisY - 0.16;
+      if (j.Spine) j.Spine.rotation.x = 0.38;
+      j.Hip_R.rotation.x = -0.95;
+      j.Knee_R.rotation.x = 0.18;
+      j.Hip_L.rotation.x = 0.52;
+      j.Knee_L.rotation.x = 0.55;
+      j.Shoulder_L.rotation.set(-0.4, 0, 0.55);
+      j.Shoulder_R.rotation.set(0.5, 0, -0.55);
+      j.Elbow_L.rotation.x = -0.7;
+      j.Elbow_R.rotation.x = -0.7;
+      return;
+    }
+
+    // === 5. GOALKEEPER FULL-STRETCH ATHLETIC DIVE ===
+    if (p.anim === 'dive') {
+      const dirSign = p.diveZ >= 0 ? 1 : -1;
+      const facingFlip = Math.cos(entry.interp.facing) < 0 ? -1 : 1;
+      const tilt = dirSign * facingFlip;
+      j.Pelvis.position.y = 0.42 + p.diveY * 0.72;
+      j.Pelvis.rotation.z = tilt * 1.38;
+      if (j.Spine) j.Spine.rotation.z = tilt * 0.16;
+      if (j.Chest) j.Chest.rotation.x = -0.14;
+      // Both arms stretched fully overhead reaching for the top corner!
+      j.Shoulder_L.rotation.set(-2.95, 0, 0.14);
+      j.Shoulder_R.rotation.set(-2.95, 0, -0.14);
+      j.Elbow_L.rotation.x = -0.12;
+      j.Elbow_R.rotation.x = -0.12;
+      // Dynamic split-leg dive silhouette
+      j.Hip_L.rotation.x = 0.22;
+      j.Knee_L.rotation.x = tilt > 0 ? 0.85 : 0.18;
+      j.Hip_R.rotation.x = -0.14;
+      j.Knee_R.rotation.x = tilt < 0 ? 0.85 : 0.18;
+      return;
+    }
+
+    // === 6. SEVEN ICONIC INDIVIDUAL LEGEND CELEBRATIONS! ===
+    if (p.anim === 'celebrate') {
+      const t = p.animT;
+      const celeb = p.celeb || 'knee_slide';
+
+      if (celeb === 'siuuu') {
+        // CRISTIANO RONALDO: Sprint -> Explosive 180° Mid-Air Spin Leap -> Wide-Legged SIUUU Slam!
+        if (t < 0.65) {
+          // Sprint approach
+          const sp = t * 14;
+          j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.1;
+          j.Hip_L.rotation.x = Math.sin(sp) * 0.9;
+          j.Hip_R.rotation.x = -Math.sin(sp) * 0.9;
+          j.Knee_L.rotation.x = Math.max(0.2, Math.sin(sp - 1.1) * 1.1 + 0.3);
+          j.Knee_R.rotation.x = Math.max(0.2, Math.sin(sp + 2.0) * 1.1 + 0.3);
+          j.Shoulder_L.rotation.set(-Math.sin(sp) * 0.8, 0, 0.2);
+          j.Shoulder_R.rotation.set(Math.sin(sp) * 0.8, 0, -0.2);
+          j.Elbow_L.rotation.x = -1.2;
+          j.Elbow_R.rotation.x = -1.2;
+        } else if (t < 1.25) {
+          // High airborne 180° spin!
+          const u = (t - 0.65) / 0.60;
+          const jumpY = Math.sin(u * Math.PI) * 0.92;
+          j.Pelvis.position.y = entry.basePelvisY + jumpY;
+          j.Pelvis.rotation.y = u * Math.PI; // Iconic 180° spin!
+          j.Shoulder_L.rotation.set(-1.9 * (1 - u * 0.6), 0, 0.55);
+          j.Shoulder_R.rotation.set(-1.9 * (1 - u * 0.6), 0, -0.55);
+          j.Elbow_L.rotation.x = -0.8;
+          j.Elbow_R.rotation.x = -0.8;
+          j.Knee_L.rotation.x = 0.65 * Math.sin(u * Math.PI);
+          j.Knee_R.rotation.x = 0.65 * Math.sin(u * Math.PI);
+        } else {
+          // Iconic landed wide-stance SIUUU power pose!
+          const slam = Math.min(1, (t - 1.25) * 6);
+          j.Pelvis.position.y = entry.basePelvisY - 0.10 * slam;
+          j.Pelvis.rotation.y = Math.PI;
+          if (j.Spine) j.Spine.rotation.x = -0.18 * slam;
+          if (j.Head) j.Head.rotation.x = -0.25 * slam;
+          // Wide heroic legs
+          j.Hip_L.rotation.set(-0.18, 0, 0.32 * slam);
+          j.Hip_R.rotation.set(-0.18, 0, -0.32 * slam);
+          j.Knee_L.rotation.x = 0.32 * slam;
+          j.Knee_R.rotation.x = 0.32 * slam;
+          // Arms slammed diagonally down & back!
+          j.Shoulder_L.rotation.set(0.45 * slam, 0, 0.62 * slam);
+          j.Shoulder_R.rotation.set(0.45 * slam, 0, -0.62 * slam);
+          j.Elbow_L.rotation.x = -0.18;
+          j.Elbow_R.rotation.x = -0.18;
+        }
+        return;
+      }
+
+      if (celeb === 'sky_point') {
+        // LIONEL MESSI / KAKA: Calm proud jog, head tilted skyward, BOTH arms pointing high to the sky!
+        const sp = t * 7.5;
+        j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.05;
+        if (j.Spine) j.Spine.rotation.x = -0.10;
+        if (j.Head) j.Head.rotation.x = -0.42; // looking up to the sky!
+        j.Hip_L.rotation.x = Math.sin(sp) * 0.48;
+        j.Hip_R.rotation.x = -Math.sin(sp) * 0.48;
+        j.Knee_L.rotation.x = Math.max(0.12, Math.sin(sp - 1.0) * 0.65 + 0.2);
+        j.Knee_R.rotation.x = Math.max(0.12, Math.sin(sp + 2.1) * 0.65 + 0.2);
+        j.Shoulder_L.rotation.set(-2.75, 0, 0.22);
+        j.Shoulder_R.rotation.set(-2.75, 0, -0.22);
+        j.Elbow_L.rotation.x = -0.15;
+        j.Elbow_R.rotation.x = -0.15;
+        return;
+      }
+
+      if (celeb === 'arms_crossed') {
+        // KYLIAN MBAPPE / IBRAHIMOVIC: Crisp stop, swagger lean-back, arms folded tightly across chest!
+        if (t < 0.60) {
+          const sp = t * 13;
+          j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
+          j.Hip_L.rotation.x = Math.sin(sp) * 0.78;
+          j.Hip_R.rotation.x = -Math.sin(sp) * 0.78;
+          j.Knee_L.rotation.x = 0.55;
+          j.Knee_R.rotation.x = 0.55;
+        } else {
+          if (j.Spine) j.Spine.rotation.x = -0.14;
+          if (j.Head) j.Head.rotation.x = Math.sin((t - 0.6) * 5.5) * 0.14; // icy nod
+          j.Hip_L.rotation.set(0, 0, 0.10);
+          j.Hip_R.rotation.set(0, 0, -0.10);
+          // Arms crossed tightly over chest
+          j.Shoulder_L.rotation.set(-0.75, 0.65, -0.45);
+          j.Elbow_L.rotation.set(-1.35, 0, -0.65);
+          j.Shoulder_R.rotation.set(-0.75, -0.65, 0.45);
+          j.Elbow_R.rotation.set(-1.35, 0, 0.65);
+        }
+        return;
+      }
+
+      if (celeb === 'samba') {
+        // RONALDINHO / NEYMAR / MARCELO: Joyful rhythmic Brazilian Samba Dance!
+        const beat = t * 9.2;
+        const sway = Math.sin(beat);
+        j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(beat)) * 0.10 - 0.05;
+        j.Pelvis.rotation.z = sway * 0.18;
+        j.Pelvis.rotation.y = sway * 0.25;
+        if (j.Spine) j.Spine.rotation.z = -sway * 0.16;
+        if (j.Chest) j.Chest.rotation.y = -sway * 0.22;
+        j.Hip_L.rotation.x = Math.max(0, sway) * -0.45;
+        j.Knee_L.rotation.x = 0.25 + Math.max(0, sway) * 0.65;
+        j.Hip_R.rotation.x = Math.max(0, -sway) * -0.45;
+        j.Knee_R.rotation.x = 0.25 + Math.max(0, -sway) * 0.65;
+        // Expressive samba wave arms
+        j.Shoulder_L.rotation.set(-1.2 + sway * 0.45, 0, 0.95 + sway * 0.35);
+        j.Elbow_L.rotation.x = -0.95 + Math.cos(beat) * 0.45;
+        j.Shoulder_R.rotation.set(-1.2 - sway * 0.45, 0, -0.95 + sway * 0.35);
+        j.Elbow_R.rotation.x = -0.95 - Math.cos(beat) * 0.45;
+        return;
+      }
+
+      if (celeb === 'knee_slide') {
+        // SERGIO RAMOS / R9 / HAALAND / HENRY: Dramatic Turf Knee-Slide with Arms Wide!
+        if (t < 0.50) {
+          const sp = t * 14;
+          j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
+          j.Hip_L.rotation.x = Math.sin(sp) * 0.85;
+          j.Hip_R.rotation.x = -Math.sin(sp) * 0.85;
+        } else {
+          j.Pelvis.position.y = 0.47;
+          j.Pelvis.rotation.x = -0.22;
+          if (j.Spine) j.Spine.rotation.x = -0.18;
+          if (j.Head) j.Head.rotation.x = -0.28;
+          // Both knees folded sliding across grass!
+          j.Hip_L.rotation.set(-0.35, 0, 0.14);
+          j.Knee_L.rotation.x = 1.92;
+          j.Hip_R.rotation.set(-0.35, 0, -0.14);
+          j.Knee_R.rotation.x = 1.92;
+          // Arms spread triumphantly wide to the stadium!
+          j.Shoulder_L.rotation.set(-0.35, 0, 1.42);
+          j.Elbow_L.rotation.x = -0.35;
+          j.Shoulder_R.rotation.set(-0.35, 0, -1.42);
+          j.Elbow_R.rotation.x = -0.35;
+        }
+        return;
+      }
+
+      if (celeb === 'airplane') {
+        // ZIDANE / MODRIC / DE BRUYNE / INIESTA: Classic banking Airplane Glide!
+        const sp = t * 11;
+        const bank = Math.sin(t * 3.8) * 0.24;
+        j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
+        j.Pelvis.rotation.z = bank;
+        if (j.Spine) j.Spine.rotation.x = 0.20;
+        j.Hip_L.rotation.x = Math.sin(sp) * 0.72;
+        j.Hip_R.rotation.x = -Math.sin(sp) * 0.72;
+        j.Knee_L.rotation.x = Math.max(0.15, Math.sin(sp - 1.0) * 0.9 + 0.25);
+        j.Knee_R.rotation.x = Math.max(0.15, Math.sin(sp + 2.1) * 0.9 + 0.25);
+        j.Shoulder_L.rotation.set(0, 0, 1.52);
+        j.Shoulder_R.rotation.set(0, 0, -1.52);
+        return;
+      }
+
+      // Default: 'fist_pump' (Buffon, Neuer, Maldini, Puyol, Van Dijk)
+      const pump = Math.sin(t * 10);
+      j.Pelvis.position.y = entry.basePelvisY + Math.max(0, pump) * 0.24;
+      if (j.Spine) j.Spine.rotation.x = -0.12;
+      if (j.Head) j.Head.rotation.x = -0.25;
+      j.Shoulder_L.rotation.set(-2.1 + pump * 0.65, 0, 0.35);
+      j.Elbow_L.rotation.x = -1.25;
+      j.Shoulder_R.rotation.set(-2.1 + pump * 0.65, 0, -0.35);
+      j.Elbow_R.rotation.x = -1.25;
+      return;
+    }
+
+    // === 7. ATHLETIC READY / IDLE BREATHING STANCE ===
+    const breath = Math.sin(nowSec * 3.1 + p.id);
+    j.Pelvis.position.y = entry.basePelvisY - 0.025 + breath * 0.012;
+    if (j.Spine) j.Spine.rotation.x = p.role === 'GK' ? 0.18 : 0.06;
+    if (j.Head && p.role !== 'GK') {
+      j.Head.rotation.y = Math.sin(nowSec * 1.4 + p.id) * 0.14;
+    }
+    // Slight athletic knee readiness
+    j.Hip_L.rotation.set(-0.10, 0, 0.06);
+    j.Knee_L.rotation.x = 0.18;
+    j.Hip_R.rotation.set(-0.10, 0, -0.06);
+    j.Knee_R.rotation.x = 0.18;
+
+    if (p.role === 'GK') {
+      // Goalkeeper ready set-position hands out!
+      j.Pelvis.position.y = entry.basePelvisY - 0.08 + breath * 0.015;
+      j.Hip_L.rotation.set(-0.24, 0, 0.18);
+      j.Knee_L.rotation.x = 0.42;
+      j.Hip_R.rotation.set(-0.24, 0, -0.18);
+      j.Knee_R.rotation.x = 0.42;
+      j.Shoulder_L.rotation.set(-0.55, 0, 0.42);
+      j.Elbow_L.rotation.x = -0.85;
+      j.Shoulder_R.rotation.set(-0.55, 0, -0.42);
+      j.Elbow_R.rotation.x = -0.85;
+    } else {
+      j.Shoulder_L.rotation.set(0.05, 0, 0.14 + breath * 0.02);
+      j.Elbow_L.rotation.x = -0.25;
+      j.Shoulder_R.rotation.set(0.05, 0, -0.14 - breath * 0.02);
+      j.Elbow_R.rotation.x = -0.25;
+    }
   }
 
   _clearPlayers() {
@@ -922,9 +1280,8 @@ export class StadiumRenderer {
     if (!snapshot) return;
     dt = Math.min(dt, 0.05);
 
-    // 1. Rebuild stadium ONLY when pitch size or team colors change; rebuild player meshes cleanly when roster changes
     const pitchKey = `${snapshot.pitch.length}x${snapshot.pitch.width}|${snapshot.teams[0].name}:${snapshot.teams[0].primaryColor}:${snapshot.teams[0].secondaryColor}|${snapshot.teams[1].name}:${snapshot.teams[1].primaryColor}:${snapshot.teams[1].secondaryColor}`;
-    const rosterKey = `${pitchKey}|${snapshot.teams[0].shortsColor}:${snapshot.teams[1].shortsColor}|${snapshot.players.map((p) => `${p.id}:${p.name}:${p.number}:${p.role}`).join(',')}`;
+    const rosterKey = `${this.templateLoaded ? 'GLB' : 'FB'}|${pitchKey}|${snapshot.teams[0].shortsColor}:${snapshot.teams[1].shortsColor}|${snapshot.players.map((p) => `${p.id}:${p.name}:${p.number}:${p.role}:${p.hair}`).join(',')}`;
 
     if (pitchKey !== this.builtPitchKey) {
       this.builtPitchKey = pitchKey;
@@ -946,7 +1303,7 @@ export class StadiumRenderer {
     const smoothRate = isMultiplayer ? 20 : 38;
     const tLerp = 1 - Math.exp(-smoothRate * dt);
 
-    // 2. Smoothly update ball + spin + ground shadow + shot trail
+    // Ball update
     const b = snapshot.ball;
     this.ballInterp.x = lerp(this.ballInterp.x, b.x, tLerp);
     this.ballInterp.y = lerp(this.ballInterp.y, b.y, tLerp);
@@ -961,7 +1318,6 @@ export class StadiumRenderer {
     this.ballShadow.position.set(this.ballInterp.x, 0.02, this.ballInterp.z);
     this.ballShadow.scale.set(shadowScale, shadowScale, 1);
 
-    // Shot trail when ball moves briskly
     const ballSpeed = Math.hypot(b.vx, b.vz);
     if (ballSpeed > 18 && b.ownerId === null) {
       this.ballTrailPoints.push(new THREE.Vector3(this.ballInterp.x, this.ballInterp.y, this.ballInterp.z));
@@ -981,7 +1337,7 @@ export class StadiumRenderer {
       this.ballTrailLine.visible = false;
     }
 
-    // 3. Update articulated 3D footballers & floating broadcast nameplates
+    // Update Blender-sculpted footballers + biomechanical animations + nameplates
     const myCtrl = snapshot.control[this.myTeamIndex];
     const oppCtrl = snapshot.control[1 - this.myTeamIndex];
     const nowSec = performance.now() * 0.001;
@@ -1004,73 +1360,10 @@ export class StadiumRenderer {
       entry.interp.facing = lerpAngle(entry.interp.facing, p.facing, tLerp);
 
       entry.root.position.set(entry.interp.x, 0, entry.interp.z);
-      // In our mesh, front faces +Z, whereas engine facing=0 is +X! Rotate by PI/2 - facing.
       entry.root.rotation.y = Math.PI / 2 - entry.interp.facing;
 
-      // Procedural athletic limb animation
-      const body = entry.body;
-      body.position.y = 0;
-      body.rotation.set(0, 0, 0);
+      this._animateBlenderRig(entry, p, nowSec);
 
-      if (p.anim === 'jog' || p.anim === 'sprint') {
-        const amp = p.anim === 'sprint' ? 0.92 : 0.56;
-        const swing = Math.sin(p.animT * 1.15) * amp;
-        entry.leftLeg.rotation.x = swing;
-        entry.rightLeg.rotation.x = -swing;
-        entry.leftArm.rotation.x = -swing * 0.82;
-        entry.rightArm.rotation.x = swing * 0.82;
-        entry.leftArm.rotation.z = 0.08;
-        entry.rightArm.rotation.z = -0.08;
-        body.position.y = Math.abs(Math.cos(p.animT * 1.15)) * (p.anim === 'sprint' ? 0.11 : 0.06);
-        body.rotation.x = p.anim === 'sprint' ? 0.16 : 0.07;
-      } else if (p.anim === 'kick') {
-        entry.rightLeg.rotation.x = -1.22;
-        entry.leftLeg.rotation.x = 0.35;
-        entry.leftArm.rotation.x = -0.7;
-        entry.rightArm.rotation.x = 0.5;
-        body.rotation.x = -0.14;
-      } else if (p.anim === 'slide') {
-        body.position.y = -0.35;
-        body.rotation.x = -1.12;
-        entry.rightLeg.rotation.x = -0.45;
-        entry.leftLeg.rotation.x = 0.65;
-        entry.leftArm.rotation.z = 0.8;
-        entry.rightArm.rotation.z = -0.8;
-      } else if (p.anim === 'tackle') {
-        body.rotation.x = 0.35;
-        entry.rightLeg.rotation.x = -0.95;
-        entry.leftLeg.rotation.x = 0.45;
-      } else if (p.anim === 'dive') {
-        const dirSign = p.diveZ >= 0 ? 1 : -1;
-        // Align head-first dive with character's facing direction!
-        const facingFlip = Math.cos(entry.interp.facing) < 0 ? -1 : 1;
-        body.position.y = 0.16 + p.diveY * 0.72;
-        body.rotation.z = dirSign * facingFlip * 1.32;
-        entry.leftArm.rotation.x = -2.65;
-        entry.rightArm.rotation.x = -2.65;
-        entry.leftLeg.rotation.x = 0.15;
-        entry.rightLeg.rotation.x = -0.15;
-      } else if (p.anim === 'celebrate') {
-        const bounce = Math.abs(Math.sin(nowSec * 9.5));
-        body.position.y = bounce * 0.36;
-        entry.leftArm.rotation.z = 2.45;
-        entry.rightArm.rotation.z = -2.45;
-        entry.leftArm.rotation.x = 0;
-        entry.rightArm.rotation.x = 0;
-        entry.leftLeg.rotation.x = Math.sin(nowSec * 9.5) * 0.45;
-        entry.rightLeg.rotation.x = -Math.sin(nowSec * 9.5) * 0.45;
-      } else {
-        // Athletic breathing idle
-        entry.leftLeg.rotation.x = 0;
-        entry.rightLeg.rotation.x = 0;
-        entry.leftArm.rotation.x = 0;
-        entry.rightArm.rotation.x = 0;
-        entry.leftArm.rotation.z = 0.1;
-        entry.rightArm.rotation.z = -0.1;
-        body.position.y = Math.sin(nowSec * 3.2 + p.id) * 0.02;
-      }
-
-      // Ground cursors
       const isMyActive = myCtrl && myCtrl.activeId === p.id;
       const isMyNext = myCtrl && myCtrl.nextSwitchId === p.id && b.ownerId !== p.id;
       const isOppActive = isMultiplayer && oppCtrl && oppCtrl.activeId === p.id;
@@ -1091,10 +1384,16 @@ export class StadiumRenderer {
         this.oppRing.position.set(entry.interp.x, 0.028, entry.interp.z);
       }
 
-      // Show crisp floating colleague nameplate for active player, ball carrier, or opponent active
-      const showPlate = isMyActive || isOppActive || b.ownerId === p.id || (snapshot.phase === 'GOAL' && snapshot.lastGoal?.scorerId === p.id);
+      const isPenaltyHero = snapshot.mode === 'penalty' && (p.id === myCtrl?.activeId || p.id === oppCtrl?.activeId);
+      const showPlate =
+        isMyActive ||
+        isOppActive ||
+        isPenaltyHero ||
+        b.ownerId === p.id ||
+        (snapshot.phase === 'GOAL' && snapshot.lastGoal?.scorerId === p.id);
+
       if (showPlate) {
-        projVec.set(entry.interp.x, 2.38, entry.interp.z).project(this.camera);
+        projVec.set(entry.interp.x, 2.32 * (p.h || 1.0), entry.interp.z).project(this.camera);
         if (projVec.z < 1) {
           const sx = (projVec.x * 0.5 + 0.5) * screenW;
           const sy = (-projVec.y * 0.5 + 0.5) * screenH;
@@ -1110,7 +1409,7 @@ export class StadiumRenderer {
       }
     }
 
-    // 3b. Penalty Shootout 3D Aim Reticle & GK Dive Target (strictly privacy-scoped!)
+    // Penalty Shootout 3D Aim Reticle & GK Dive Target
     if (snapshot.mode === 'penalty' && snapshot.penalty) {
       const pen = snapshot.penalty;
       const inAimWindow = snapshot.phase === 'AIMING' || snapshot.phase === 'RUNUP';
@@ -1144,7 +1443,6 @@ export class StadiumRenderer {
         this.penaltyGkTarget.visible = false;
       }
 
-      // Hide ground rings during penalty shootout for clean broadcast framing
       this.activeRing.visible = false;
       this.activeArrow.visible = false;
       this.nextSwitchRing.visible = false;
@@ -1154,7 +1452,7 @@ export class StadiumRenderer {
       this.penaltyGkTarget.visible = false;
     }
 
-    // 4. Animate Stadium Atmosphere (LED scrolling, corner flags, rippling goal nets, jumping crowd!)
+    // Stadium atmosphere
     if (this.ledBannerTexture) {
       this.ledBannerTexture.offset.x = (nowSec * 0.09) % 1;
       if (this.ledGoalTimer > 0) {
@@ -1172,7 +1470,6 @@ export class StadiumRenderer {
       this.cornerFlags[i].rotation.y = Math.sin(nowSec * 5.2 + i) * 0.25;
     }
 
-    // Ripple goal net vertices when ball hits back of net!
     for (const net of this.netMeshes) {
       const ripple = b.netRipple > 0.02 && Math.sign(b.x) === net.userData.side ? b.netRipple : 0;
       const attr = net.geometry.attributes.position;
@@ -1187,7 +1484,6 @@ export class StadiumRenderer {
       attr.needsUpdate = true;
     }
 
-    // GPU-Instanced Crowd Bounce!
     const nearGoalBoost = Math.abs(this.ballInterp.x) > snapshot.pitch.length * 0.32 ? 0.35 : 0;
     this.crowdExcitement = Math.max(nearGoalBoost, this.crowdExcitement - dt * 0.25);
     if (this.crowdMesh && this.crowdBaseMatrices.length > 0) {
@@ -1205,10 +1501,7 @@ export class StadiumRenderer {
       this.crowdMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 5. Update FIFA / eFootball Broadcast Camera
     this._updateCamera(snapshot, dt);
-
-    // 6. Render frame!
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1223,17 +1516,22 @@ export class StadiumRenderer {
     let desiredLook = new THREE.Vector3();
 
     if (snapshot.mode === 'penalty' && snapshot.penalty) {
-      // Cinematic Behind-the-Kicker EA FC / eFootball Penalty Camera!
       const pen = snapshot.penalty;
       if (snapshot.phase === 'AIMING' || snapshot.phase === 'RUNUP') {
-        desiredPos.set(pen.spotX - 11.4, 3.85, 0);
-        desiredLook.set(pen.goalX, 1.42, 0);
+        desiredPos.set(pen.spotX - 12.6, 3.85, 0);
+        desiredLook.set(pen.goalX, 1.32, 0);
       } else if (snapshot.phase === 'FLIGHT') {
-        desiredPos.set(pen.spotX - 9.6, 3.65, bz * 0.22);
+        desiredPos.set(pen.spotX - 9.4, 3.6, bz * 0.22);
         desiredLook.set(pen.goalX, Math.max(1.1, this.ballInterp.y * 0.65), bz * 0.55);
+      } else if (pen.lastOutcome === 'goal' && snapshot.lastGoal) {
+        // Dramatic close-up camera showcasing the scorer's signature celebration!
+        const scorer = this.playerMeshes.get(snapshot.lastGoal.scorerId);
+        const sx = scorer ? scorer.interp.x : pen.spotX;
+        const sz = scorer ? scorer.interp.z : 0;
+        desiredLook.set(sx, 1.35, sz);
+        desiredPos.set(sx - 5.2, 2.35, sz + 3.2);
       } else {
-        // Dramatic follow-through / celebration angle on RESULT
-        desiredPos.set(pen.spotX - 8.2, 4.4, bz * 0.35 + (pen.lastOutcome === 'goal' ? 3.2 : 0));
+        desiredPos.set(pen.spotX - 8.2, 4.3, bz * 0.35);
         desiredLook.set(pen.goalX - 2.0, 1.35, bz * 0.45);
       }
       const penEase = 1 - Math.exp(-7.5 * dt);
@@ -1250,30 +1548,26 @@ export class StadiumRenderer {
     }
 
     if (snapshot.phase === 'GOAL' && snapshot.lastGoal) {
-      // Dramatic Broadcast Goal Celebration Zoom!
+      // Close-up broadcast celebration camera so you see SIUUU, Sky Point, Knee Slide, Samba up close!
       const scorer = this.playerMeshes.get(snapshot.lastGoal.scorerId);
       const sx = scorer ? scorer.interp.x : bx;
       const sz = scorer ? scorer.interp.z : bz;
-      desiredLook.set(sx, 1.35, sz);
-      desiredPos.set(sx * 0.85, 8.5, sz + 14.5);
+      desiredLook.set(sx, 1.25, sz);
+      desiredPos.set(sx + 2.8, 3.6, sz + 6.8);
     } else if (mode === 'coop') {
-      // High tactical Co-op Wide camera
       const lookX = Math.max(-halfLen * 0.65, Math.min(halfLen * 0.65, bx * 0.72 + snapshot.ball.vx * 0.14));
       const lookZ = bz * 0.35;
       desiredLook.set(lookX, 0.4, lookZ);
       desiredPos.set(lookX * 0.88, 33.5, lookZ + 38.5);
     } else if (mode === 'pro') {
-      // Dynamic End-to-End behind-your-team camera
       const attackDir = (this.myTeamIndex === 0 ? 1 : -1) * (snapshot.half === 1 ? 1 : -1);
       desiredLook.set(bx + attackDir * 10, 0.8, bz * 0.6);
       desiredPos.set(bx - attackDir * 24, 15.5, bz * 0.72);
     } else {
-      // Iconic FIFA / eFootball Broadcast Tele Camera!
       const lookAheadX = Math.max(-6, Math.min(6, snapshot.ball.vx * 0.22));
       const lookAheadZ = Math.max(-3, Math.min(3, snapshot.ball.vz * 0.14));
       const lookX = Math.max(-halfLen * 0.78, Math.min(halfLen * 0.78, bx * 0.84 + lookAheadX));
       const lookZ = bz * 0.56 + lookAheadZ;
-      // Subtle dramatic zoom-in when ball approaches either penalty box
       const boxZoom = Math.max(0, (Math.abs(bx) - halfLen * 0.45) / (halfLen * 0.55)) * 4.5;
       desiredLook.set(lookX, 0.6, lookZ);
       desiredPos.set(lookX * 0.92, 22.8 - boxZoom * 0.55, lookZ + 29.5 - boxZoom);

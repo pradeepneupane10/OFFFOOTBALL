@@ -1,4 +1,4 @@
-import { sanitizeTeam } from './presets.js';
+import { sanitizeTeam, PLAY_STYLES, CELEBRATION_LABELS } from './presets.js';
 
 const GRAVITY = 19.5;
 const AIR_DRAG = 0.22;
@@ -232,6 +232,15 @@ export class PenaltyEngine {
       pace: kickerInfo.pace,
       shoot: kickerInfo.shoot,
       pass: kickerInfo.pass,
+      style: kickerInfo.style || 'power_athlete',
+      celebration: kickerInfo.celebration || 'knee_slide',
+      height: kickerInfo.height || 1.0,
+      build: kickerInfo.build || 1.0,
+      skin: kickerInfo.skin || '#e0ac69',
+      hair: kickerInfo.hair || 'short',
+      hairColor: kickerInfo.hairColor || '#1b1714',
+      beard: Boolean(kickerInfo.beard),
+      bootColor: kickerInfo.bootColor || '#00f5a0',
       x: SPOT_X - 4.2,
       z: -0.9,
       vx: 0,
@@ -255,6 +264,15 @@ export class PenaltyEngine {
       pace: gkInfo.pace,
       shoot: gkInfo.shoot,
       pass: gkInfo.pass,
+      style: gkInfo.style || 'sweeper_keeper',
+      celebration: gkInfo.celebration || 'fist_pump',
+      height: gkInfo.height || 1.05,
+      build: gkInfo.build || 1.03,
+      skin: gkInfo.skin || '#efc5a1',
+      hair: gkInfo.hair || 'short',
+      hairColor: gkInfo.hairColor || '#241c18',
+      beard: Boolean(gkInfo.beard),
+      bootColor: gkInfo.bootColor || '#f59e0b',
       x: GK_LINE_X,
       z: 0,
       vx: 0,
@@ -282,6 +300,15 @@ export class PenaltyEngine {
           role: info.role,
           name: info.name,
           number: info.number,
+          style: info.style || 'power_athlete',
+          celebration: info.celebration || 'knee_slide',
+          height: info.height || 1.0,
+          build: info.build || 1.0,
+          skin: info.skin || '#e0ac69',
+          hair: info.hair || 'short',
+          hairColor: info.hairColor || '#1b1714',
+          beard: Boolean(info.beard),
+          bootColor: info.bootColor || '#00f5a0',
           x: 6 + (t === 0 ? -1.5 : 1.5),
           z: (t === 0 ? -1 : 1) * (3.5 + placed * 2.1),
           vx: 0,
@@ -445,8 +472,13 @@ export class PenaltyEngine {
       this._stepPenaltyBall(dt, true);
 
       if (this.lastOutcome === 'goal') {
-        this.kickerPlayer.animState = 'celebrate';
+        if (this.kickerPlayer.animState !== 'celebrate') {
+          this.kickerPlayer.animState = 'celebrate';
+          this.kickerPlayer.animTimer = 0;
+        }
         this.kickerPlayer.animTimer += dt;
+        // Turn toward camera slightly for iconic celebration showcase!
+        this.kickerPlayer.facing = Math.PI * 0.85;
       } else {
         this.kickerPlayer.animState = 'idle';
       }
@@ -529,19 +561,20 @@ export class PenaltyEngine {
       targetY += (power - 0.91) * 7.8; // overcharged shots can rocket over the bar!
     }
 
-    // Finesse spin bends the ball into the corner
+    // Finesse spin bends the ball into the corner (boosted by flair/low_gravity play style!)
+    const st = PLAY_STYLES[kp.style] || PLAY_STYLES.power_athlete;
     let spinY = 0;
     if (finesse && !isPanenka) {
       const curveSign = targetZ >= 0 ? -1 : 1;
-      spinY = curveSign * (11.0 + power * 6.5);
-      targetZ -= curveSign * 1.15; // launch slightly wider so Magnus curves it in!
+      spinY = curveSign * (11.0 + power * 6.5) * st.curveMult;
+      targetZ -= curveSign * (1.15 * st.curveMult);
     }
 
     const dx = GOAL_X - this.ball.x;
     const dz = targetZ - this.ball.z;
     const horizDist = Math.hypot(dx, dz) || 1;
 
-    const speed = isPanenka ? 12.2 : 18.5 + power * 15.8;
+    const speed = isPanenka ? 12.2 : (18.5 + power * 15.8) * st.shotPowerMult;
     const flightTime = horizDist / speed;
 
     // Solve exact initial vy so ball arrives at targetY at the goal line (accounting for gravity!)
@@ -695,6 +728,8 @@ export class PenaltyEngine {
           scorerId: this.kickerPlayer.id,
           scorerName: this.kickerPlayer.name,
           scorerNumber: this.kickerPlayer.number,
+          celebration: this.kickerPlayer.celebration,
+          celebrationLabel: CELEBRATION_LABELS[this.kickerPlayer.celebration] || '',
           assistName: this.isPanenka ? 'Panenka Chip!' : this.chosenFinesse ? 'Finesse Curl!' : null,
           isOwnGoal: false,
           minute: this.suddenDeath ? `SD ${this.round}` : `RD ${this.round}`,
@@ -889,6 +924,15 @@ export class PenaltyEngine {
         diveZ: p.diveDirZ,
         diveY: +p.diveDirY.toFixed(2),
         seed: p.appearanceSeed,
+        style: p.style,
+        celeb: p.celebration,
+        h: p.height,
+        b: p.build,
+        skin: p.skin,
+        hair: p.hair,
+        hairC: p.hairColor,
+        beard: p.beard,
+        bootC: p.bootColor,
       })),
       lastGoal: this.lastGoalInfo,
       stats: {

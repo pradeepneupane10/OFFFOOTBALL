@@ -15,10 +15,11 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
-// Serve frontend static assets + shared engine + local Three.js (works 100% offline on Office Wi-Fi!)
+// Serve frontend static assets + shared engine + local Three.js & addons (works 100% offline!)
 app.use(express.static(path.join(ROOT_DIR, 'public')));
 app.use('/shared', express.static(path.join(ROOT_DIR, 'shared')));
 app.use('/vendor/three', express.static(path.join(ROOT_DIR, 'node_modules', 'three', 'build')));
+app.use('/vendor/three-addons', express.static(path.join(ROOT_DIR, 'node_modules', 'three', 'examples', 'jsm')));
 
 function getLanUrls(port) {
   const nets = os.networkInterfaces();

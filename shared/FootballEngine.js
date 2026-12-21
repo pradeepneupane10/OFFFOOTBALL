@@ -1,4 +1,4 @@
-import { FORMAT_CONFIGS, sanitizeTeam } from './presets.js';
+import { FORMAT_CONFIGS, PLAY_STYLES, CELEBRATION_LABELS, sanitizeTeam } from './presets.js';
 
 const GRAVITY = 20.5;          // m/s^2 tuned for crisp FIFA-like lofted arcs
 const AIR_DRAG = 0.24;         // aerodynamic deceleration
@@ -191,6 +191,15 @@ export class FootballEngine {
           pace: info.pace,
           shoot: info.shoot,
           pass: info.pass,
+          style: info.style || (slot.role === 'GK' ? 'sweeper_keeper' : 'power_athlete'),
+          celebration: info.celebration || 'knee_slide',
+          height: info.height || 1.0,
+          build: info.build || 1.0,
+          skin: info.skin || '#e0ac69',
+          hair: info.hair || 'short',
+          hairColor: info.hairColor || '#1b1714',
+          beard: Boolean(info.beard),
+          bootColor: info.bootColor || '#00f5a0',
           x: 0,
           y: 0,
           z: 0,
@@ -498,26 +507,56 @@ export class FootballEngine {
       return;
     }
 
-    // Handle Goal Celebration
+    // Handle Goal Celebration (Individual Legend Choreography!)
     if (this.phase === 'GOAL') {
       this.phaseTimer -= dt;
       // Slow-motion ball rolling into net for first 0.9s
-      const ballDt = this.phaseTimer > 2.2 ? dt * 0.42 : dt;
+      const ballDt = this.phaseTimer > 2.6 ? dt * 0.42 : dt;
       this._updateBallPhysics(ballDt, true);
       for (const p of this.players) {
         if (this.lastGoalInfo && p.id === this.lastGoalInfo.scorerId) {
           p.animState = 'celebrate';
           p.animTimer += dt;
-          // Scorer jogs proudly toward touchline
-          const targetZ = p.z >= 0 ? this.cfg.width * 0.36 : -this.cfg.width * 0.36;
-          const dz = targetZ - p.z;
-          const dx = -this.attackDir(p.team) * 4;
-          const len = hypot2(dx, dz) || 1;
-          p.vx = (dx / len) * 4.2;
-          p.vz = (dz / len) * 4.2;
-          p.x += p.vx * dt;
-          p.z += p.vz * dt;
-          p.facing = Math.atan2(p.vz, p.vx);
+          const celeb = p.celebration;
+          const ct = p.animTimer;
+          // Movement tailored to each individual celebration!
+          let moveSpd = 4.2;
+          if (celeb === 'siuuu') {
+            // Sprint -> leap & 180° spin at t=0.65..1.25 -> plant wide stance!
+            moveSpd = ct < 0.72 ? 5.8 : ct < 1.15 ? 2.4 : 0.0;
+          } else if (celeb === 'arms_crossed') {
+            // Brisk sprint -> icy dead-stop arms-folded pose!
+            moveSpd = ct < 0.65 ? 5.2 : 0.0;
+          } else if (celeb === 'knee_slide') {
+            // Sprint -> fast turf glide decelerating smoothly!
+            moveSpd = ct < 0.55 ? 6.4 : ct < 1.65 ? 5.5 * Math.max(0, 1 - (ct - 0.55) / 1.1) : 0.0;
+          } else if (celeb === 'samba') {
+            // Rhythmic slow celebratory groove!
+            moveSpd = ct < 0.5 ? 3.2 : 0.4;
+          } else if (celeb === 'sky_point') {
+            // Iconic Messi calm celebratory jog looking skyward
+            moveSpd = 3.1;
+          } else if (celeb === 'airplane') {
+            // Wide curving airplane run!
+            moveSpd = 5.4;
+          } else {
+            moveSpd = ct < 0.6 ? 3.5 : 0.6;
+          }
+
+          if (moveSpd > 0.05) {
+            const targetZ = p.z >= 0 ? this.cfg.width * 0.36 : -this.cfg.width * 0.36;
+            const dz = targetZ - p.z;
+            const dx = -this.attackDir(p.team) * 4;
+            const len = hypot2(dx, dz) || 1;
+            p.vx = (dx / len) * moveSpd;
+            p.vz = (dz / len) * moveSpd;
+            p.x += p.vx * dt;
+            p.z += p.vz * dt;
+            p.facing = Math.atan2(p.vz, p.vx);
+          } else {
+            p.vx *= 0.75;
+            p.vz *= 0.75;
+          }
         } else {
           p.vx *= 0.9;
           p.vz *= 0.9;
@@ -873,8 +912,9 @@ export class FootballEngine {
     const dx = tx - this.ball.x;
     const dz = tz - this.ball.z;
     const dist = hypot2(dx, dz) || 1;
-    const passStatFactor = 0.92 + (player.pass / 100) * 0.14;
-    const speed = clamp((13.5 + dist * 0.58 + power * 6.5) * passStatFactor, 12.5, 29.5);
+    const st = PLAY_STYLES[player.style] || PLAY_STYLES.power_athlete;
+    const passStatFactor = (0.92 + (player.pass / 100) * 0.14) * st.passSpeedMult;
+    const speed = clamp((13.5 + dist * 0.58 + power * 6.5) * passStatFactor, 12.5, 31.0);
 
     this._launchBall(player, (dx / dist) * speed, isThrow ? 3.2 : 0.65, (dz / dist) * speed, 0, 0, false);
     this.stats.passes[player.team]++;
@@ -952,19 +992,20 @@ export class FootballEngine {
     const jitterZ = (Math.random() - 0.5) * accError * 2.1;
 
     // Finesse shot aims slightly wider and curves back IN via Magnus force!
+    const st = PLAY_STYLES[player.style] || PLAY_STYLES.power_athlete;
     let spinY = 0;
     if (finesse) {
       const curveSign = targetZ >= 0 ? -1 : 1; // curve inward toward goal corner
-      spinY = curveSign * (11.5 + power * 7.5);
+      spinY = curveSign * (11.5 + power * 7.5) * st.curveMult;
       // Offset initial launch slightly outward so Magnus bends it into the corner
-      targetZ -= curveSign * 2.2;
+      targetZ -= curveSign * (2.1 * st.curveMult);
     }
 
     const dx = oppX - this.ball.x;
     const dz = targetZ + jitterZ - this.ball.z;
     const dist = hypot2(dx, dz) || 1;
-    const shootFactor = 0.9 + (player.shoot / 100) * 0.18;
-    const speed = clamp((finesse ? 18.5 : 21.0) + power * 14.5, 19, 36.5) * shootFactor;
+    const shootFactor = (0.9 + (player.shoot / 100) * 0.18) * st.shotPowerMult;
+    const speed = clamp((finesse ? 18.5 : 21.0) + power * 14.5, 19, 37.5) * shootFactor;
 
     // Vertical arc: low driven shot at low power, rising top-corner rocket at high power, risk of skying > 0.93
     let vy = 1.6 + power * 5.6 + (dist > 22 ? 1.4 : 0);
@@ -1043,8 +1084,9 @@ export class FootballEngine {
     player.tackleCooldown = isSlide ? 0.95 : 0.55;
     player.stamina = Math.max(0.08, player.stamina - (isSlide ? 0.11 : 0.05));
 
-    // Check immediate tackle contact
-    const reach = isSlide ? 2.15 : 1.62;
+    // Check immediate tackle contact (Stopper defenders like Ramos, Maldini, Van Dijk get extra clean reach!)
+    const st = PLAY_STYLES[player.style] || PLAY_STYLES.power_athlete;
+    const reach = (isSlide ? 2.15 : 1.62) * st.tackleReachMult;
     const owner = this.getPlayer(this.ball.ownerId);
     if (distBall <= reach && this.ball.y < 1.3) {
       if (owner && owner.team !== player.team && owner.role !== 'GK') {
@@ -1188,8 +1230,9 @@ export class FootballEngine {
       sprinting = aiMove.sprint;
     }
 
-    // Smooth athletic acceleration & inertia
-    const accel = 16.5;
+    // Smooth athletic acceleration & style-tuned turning agility (Messi/Modric turn razor-fast!)
+    const st = PLAY_STYLES[p.style] || PLAY_STYLES.power_athlete;
+    const accel = 16.5 * Math.min(1.3, st.turnRateMult);
     const blend = 1 - Math.exp(-accel * dt);
     p.vx += (desiredVx - p.vx) * blend;
     p.vz += (desiredVz - p.vz) * blend;
@@ -1198,7 +1241,7 @@ export class FootballEngine {
     if (curSpeed > 0.45) {
       const targetAngle = Math.atan2(p.vz, p.vx);
       const diff = normAngleDiff(targetAngle, p.facing);
-      p.facing += diff * Math.min(1, 13 * dt);
+      p.facing += diff * Math.min(1, 13 * st.turnRateMult * dt);
     }
 
     // Stamina management
@@ -1701,10 +1744,11 @@ export class FootballEngine {
       return;
     }
 
-    // Soft-tethered FIFA/eFootball dribble feel!
-    p.dribblePhase += dt * (3.5 + speed * 1.35);
-    const tapPulse = Math.max(0, Math.sin(p.dribblePhase)) * (speed > 7.5 ? 0.34 : 0.14);
-    const offset = 0.68 + (speed / 10.5) * 0.34 + tapPulse;
+    // Soft-tethered FIFA/eFootball dribble feel tuned by individual playing style!
+    const st = PLAY_STYLES[p.style] || PLAY_STYLES.power_athlete;
+    p.dribblePhase += dt * (3.5 + speed * 1.35 * st.strideFreq);
+    const tapPulse = Math.max(0, Math.sin(p.dribblePhase)) * (speed > 7.5 ? 0.34 : 0.14) * st.dribbleTightness;
+    const offset = (0.64 + (speed / 10.5) * 0.34 * st.dribbleTightness) + tapPulse;
 
     const targetX = p.x + Math.cos(p.facing) * offset;
     const targetZ = p.z + Math.sin(p.facing) * offset;
@@ -1849,7 +1893,7 @@ export class FootballEngine {
 
       this.score[scoringTeam]++;
       this.phase = 'GOAL';
-      this.phaseTimer = 3.1;
+      this.phaseTimer = 3.6;
       b.ownerId = null;
       b.netRipple = 1.0;
 
@@ -1859,6 +1903,7 @@ export class FootballEngine {
       const scorer = lastPlayer || this.getTeamPlayers(scoringTeam)[this.cfg.playersPerTeam - 1];
       const assist = !isOwnGoal && prevPlayer && prevPlayer.team === scoringTeam && prevPlayer.id !== scorer.id ? prevPlayer : null;
       const shotSpeedKmh = Math.round(hypot2(b.vx, b.vz) * 3.6);
+      scorer.animTimer = 0;
 
       this.lastGoalInfo = {
         team: scoringTeam,
@@ -1867,6 +1912,8 @@ export class FootballEngine {
         scorerId: scorer.id,
         scorerName: scorer.name,
         scorerNumber: scorer.number,
+        celebration: scorer.celebration,
+        celebrationLabel: CELEBRATION_LABELS[scorer.celebration] || '',
         assistName: assist ? assist.name : null,
         isOwnGoal,
         minute: `${this.getDisplayMinutes() + 1}'`,
@@ -1979,6 +2026,15 @@ export class FootballEngine {
         diveZ: p.diveDirZ,
         diveY: +p.diveDirY.toFixed(2),
         seed: p.appearanceSeed,
+        style: p.style,
+        celeb: p.celebration,
+        h: p.height,
+        b: p.build,
+        skin: p.skin,
+        hair: p.hair,
+        hairC: p.hairColor,
+        beard: p.beard,
+        bootC: p.bootColor,
       })),
       lastGoal: this.lastGoalInfo,
       stats: {
