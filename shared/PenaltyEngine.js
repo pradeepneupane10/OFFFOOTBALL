@@ -155,6 +155,16 @@ export class PenaltyEngine {
     dst.throughBtn = Boolean(input.throughBtn);
     dst.shootBtn = Boolean(input.shootBtn);
     dst.lobBtn = Boolean(input.lobBtn);
+    // Optional direct mobile touch penalty dive zone (eFootball mobile tap-to-dive!)
+    if (input.mobileDive && typeof input.mobileDive === 'object') {
+      dst.mobileDive = {
+        side: clamp(Number(input.mobileDive.side) || 0, -1, 1),
+        high: input.mobileDive.high ? 1 : 0,
+        lock: Boolean(input.mobileDive.lock),
+      };
+    } else {
+      dst.mobileDive = null;
+    }
   }
 
   emitEvent(type, payload = {}) {
@@ -210,6 +220,9 @@ export class PenaltyEngine {
 
     this.players = [];
 
+    // Authentic left-footed vs right-footed penalty approach!
+    const LEFT_FOOTED = new Set(['Messi', 'Marcelo', 'Roberto Carlos', 'Salah', 'Haaland', 'Theo', 'Ashley Cole']);
+    const isLeftFoot = LEFT_FOOTED.has(kickerInfo.name);
     this.kickerPlayer = {
       id: kTeam * 16 + kickerInfo.rosterIdx,
       team: kTeam,
@@ -229,10 +242,10 @@ export class PenaltyEngine {
       beard: Boolean(kickerInfo.beard),
       bootColor: kickerInfo.bootColor || '#00f5a0',
       x: SPOT_X - 4.2,
-      z: -0.9,
+      z: isLeftFoot ? 0.92 : -0.92,
       vx: 0,
       vz: 0,
-      facing: 0.2,
+      facing: isLeftFoot ? -0.2 : 0.2,
       stamina: 1.0,
       animState: 'idle',
       animTimer: 0,
@@ -458,15 +471,21 @@ export class PenaltyEngine {
     const gk = this.gkPlayer;
     if (this.humanTeams.has(gTeam)) {
       if (!this.gkLocked) {
-        if (gInp.mx < -0.25) this.gkAimSide = -1;
-        else if (gInp.mx > 0.25) this.gkAimSide = 1;
-        else this.gkAimSide = 0;
+        if (gInp.mobileDive) {
+          this.gkAimSide = gInp.mobileDive.side;
+          this.gkAimHigh = gInp.mobileDive.high;
+          if (gInp.mobileDive.lock) this.gkLocked = true;
+        } else {
+          if (gInp.mx < -0.25) this.gkAimSide = -1;
+          else if (gInp.mx > 0.25) this.gkAimSide = 1;
+          else this.gkAimSide = 0;
 
-        if (gInp.mz < -0.25) this.gkAimHigh = 1;
-        else if (gInp.mz > 0.25) this.gkAimHigh = 0;
+          if (gInp.mz < -0.25) this.gkAimHigh = 1;
+          else if (gInp.mz > 0.25) this.gkAimHigh = 0;
 
-        if (gInp.shootBtn || gInp.passBtn) {
-          this.gkLocked = true;
+          if (gInp.shootBtn || gInp.passBtn) {
+            this.gkLocked = true;
+          }
         }
       }
       const previewZ = this.gkAimSide * 0.42;
@@ -659,8 +678,8 @@ export class PenaltyEngine {
           }
         }
 
-        // 3. Rebounded cleanly AWAY from goal after hitting post/crossbar -> resolve as woodwork miss!
-        if (ball.hitPost && ball.vx < -0.5 && ball.x < GOAL_X - 1.4) {
+        // 3. Rebounded cleanly AWAY from goal or stalled sideways after hitting woodwork -> resolve miss!
+        if (ball.hitPost && ((ball.vx < -0.5 && ball.x < GOAL_X - 1.2) || (Math.abs(ball.vx) < 1.0 && Math.abs(ball.z) > goalHalfW + 0.5))) {
           this.stats.misses[this.kickingTeam]++;
           this._resolveOutcome('miss', ball.postPart === 'crossbar' ? 'OFF THE CROSSBAR!' : 'OFF THE POST!');
           return true;

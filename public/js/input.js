@@ -3,6 +3,7 @@
 export class InputController {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
+    this.mobileTouch = callbacks.mobileTouch || null;
     this.enabled = false;
     this.keys = new Set();
     this.switchSeq = 0;
@@ -171,6 +172,25 @@ export class InputController {
       this.prevPadPause = padPause;
     }
 
+    // Merge eFootball Mobile Touch Controls seamlessly with Keyboard & Gamepad!
+    let mobileDive = null;
+    if (this.mobileTouch) {
+      const m = this.mobileTouch.consumePoll();
+      if (m) {
+        if (Math.hypot(m.mx, m.mz) > 0.08) {
+          mx = m.mx;
+          mz = m.mz;
+        }
+        if (m.sprint) sprint = true;
+        if (m.finesse) finesse = true;
+        if (m.passBtn) passBtn = true;
+        if (m.throughBtn) throughBtn = true;
+        if (m.shootBtn) shootBtn = true;
+        if (m.lobBtn) lobBtn = true;
+        if (m.mobileDive) mobileDive = m.mobileDive;
+      }
+    }
+
     return {
       mx: +mx.toFixed(3),
       mz: +mz.toFixed(3),
@@ -181,6 +201,7 @@ export class InputController {
       shootBtn,
       lobBtn,
       switchSeq: this.switchSeq,
+      mobileDive,
     };
   }
 }

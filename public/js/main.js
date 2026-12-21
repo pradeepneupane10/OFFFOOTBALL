@@ -4,6 +4,7 @@ import { PenaltyEngine } from '/shared/PenaltyEngine.js';
 import { StadiumRenderer } from './renderer3d.js';
 import { StadiumAudio } from './audio.js';
 import { InputController } from './input.js';
+import { MobileTouchController } from './mobile.js';
 import { BroadcastHUD } from './hud.js';
 
 const STORAGE_KEY = 'office_fc_custom_teams_v3';
@@ -40,7 +41,9 @@ class OfficeFCApp {
     );
     this.audio = new StadiumAudio();
     this.hud = new BroadcastHUD();
+    this.mobileTouch = new MobileTouchController();
     this.input = new InputController({
+      mobileTouch: this.mobileTouch,
       onPause: () => this.togglePause(),
       onCamera: () => this._onCycleCamera(),
       onMute: () => this._onToggleMute(),
@@ -172,14 +175,41 @@ class OfficeFCApp {
   }
 
   _bindUI() {
-    // Unlock stadium audio on first interaction anywhere
+    // Unlock stadium audio on first interaction anywhere (including iOS/Android mobile touch!)
     const unlockOnce = () => {
       this.audio.unlock();
       window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('touchend', unlockOnce);
       window.removeEventListener('keydown', unlockOnce);
     };
     window.addEventListener('pointerdown', unlockOnce);
+    window.addEventListener('touchend', unlockOnce);
     window.addEventListener('keydown', unlockOnce);
+
+    // Sync eFootball Mobile Touch toggle badges
+    const syncTouchBtns = () => {
+      const on = this.mobileTouch.isEnabled();
+      const b1 = document.getElementById('btn-toggle-touch-menu');
+      const b2 = document.getElementById('btn-hud-touch');
+      if (b1) b1.textContent = on ? '📱 Touch Controls: ON' : '📱 Touch Controls: OFF';
+      if (b2) b2.textContent = on ? '📱 Touch ON' : '📱 Touch';
+    };
+    syncTouchBtns();
+    document.getElementById('btn-toggle-touch-menu')?.addEventListener('click', () => {
+      this.mobileTouch.toggle();
+      syncTouchBtns();
+    });
+    document.getElementById('btn-hud-touch')?.addEventListener('click', () => {
+      this.mobileTouch.toggle();
+      syncTouchBtns();
+    });
+    document.getElementById('btn-hud-fs')?.addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
 
     // Menu team selectors
     document.getElementById('sel-home-team').addEventListener('change', (e) => {
@@ -500,6 +530,7 @@ class OfficeFCApp {
     this._handleEvents(this.latestSnapshot);
     this._showScreen('hud-root');
     this.input.setEnabled(true);
+    this.mobileTouch.setMatchActive(true);
   }
 
   // === SOLO PENALTY SHOOTOUT VS AI ===
@@ -527,6 +558,7 @@ class OfficeFCApp {
     this._handleEvents(this.latestSnapshot);
     this._showScreen('hud-root');
     this.input.setEnabled(true);
+    this.mobileTouch.setMatchActive(true);
   }
 
   // === OFFICE WI-FI MULTIPLAYER (WEBSOCKETS) ===
@@ -654,6 +686,7 @@ class OfficeFCApp {
       this._handleEvents(msg.snapshot);
       this._showScreen('hud-root');
       this.input.setEnabled(true);
+      this.mobileTouch.setMatchActive(true);
       this._startInputStream();
       return;
     }
@@ -794,6 +827,7 @@ class OfficeFCApp {
 
   leaveToMenu() {
     this.input.setEnabled(false);
+    this.mobileTouch.setMatchActive(false);
     this._closeWs();
     this.mode = 'MENU';
     this.roomCode = null;
@@ -907,6 +941,7 @@ class OfficeFCApp {
         const boxExcite = Math.max(0, (Math.abs(this.latestSnapshot.ball.x) - this.latestSnapshot.pitch.length * 0.25) / (this.latestSnapshot.pitch.length * 0.25));
         this.audio.updateCrowdExcitement(boxExcite);
         this.hud.update(this.latestSnapshot, 0);
+        this.mobileTouch.updateContext(this.latestSnapshot, 0);
         this.renderer.renderSnapshot(this.latestSnapshot, dt, false);
       }
     } else if (this.mode === 'MULTIPLAYER') {
@@ -914,6 +949,7 @@ class OfficeFCApp {
         const boxExcite = Math.max(0, (Math.abs(this.latestSnapshot.ball.x) - this.latestSnapshot.pitch.length * 0.25) / (this.latestSnapshot.pitch.length * 0.25));
         this.audio.updateCrowdExcitement(boxExcite);
         this.hud.update(this.latestSnapshot, this.mySlot);
+        this.mobileTouch.updateContext(this.latestSnapshot, this.mySlot);
         this.renderer.renderSnapshot(this.latestSnapshot, dt, true);
       }
     }

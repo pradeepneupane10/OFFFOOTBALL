@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>OfficeFC 26 — 3D Office Wi-Fi Football</title>
   <link rel="stylesheet" href="/styles.css" />
   <!-- Local Three.js Import Map (works 100% offline on Office Wi-Fi!) -->
@@ -34,7 +36,8 @@
         </div>
         <div class="brand-meta">
           <span id="gamepad-badge" class="pill-badge">⌨ Keyboard + Gamepad Ready</span>
-          <span class="pill-badge lan-pill">Office Wi-Fi: <strong id="menu-lan-url">localhost:3000</strong></span>
+          <button id="btn-toggle-touch-menu" class="pill-badge touch-toggle-pill">📱 Touch Controls: OFF</button>
+          <span class="pill-badge lan-pill">Live Link: <strong id="menu-lan-url">localhost:3000</strong></span>
         </div>
       </header>
 
@@ -252,6 +255,8 @@
     <!-- Top-Right Quick Controls -->
     <div class="hud-top-actions">
       <button id="btn-hud-cam" class="hud-btn">🎥 Broadcast Tele</button>
+      <button id="btn-hud-touch" class="hud-btn">📱 Touch</button>
+      <button id="btn-hud-fs" class="hud-btn" title="Fullscreen">⛶</button>
       <button id="btn-hud-mute" class="hud-btn">🔊 Sound</button>
       <button id="btn-hud-pause" class="hud-btn">⏸ Pause</button>
     </div>
@@ -333,6 +338,42 @@
       <div class="pc-meter-row">
         <span id="hud-power-label" class="pc-lbl">POWER</span>
         <div class="pc-bar"><div id="hud-power-fill" class="pc-fill power-fill"></div></div>
+      </div>
+    </div>
+
+    <!-- === EFOOTBALL MOBILE CLASSIC TOUCH CONTROLS OVERLAY === -->
+    <div id="mobile-controls" class="mobile-controls hidden">
+      <!-- Left Half: Dynamic Floating 360° Analog Joystick -->
+      <div id="mobile-joy-zone" class="mobile-joy-zone">
+        <div id="mobile-joy-base" class="mobile-joy-base">
+          <div id="mobile-joy-knob" class="mobile-joy-knob"></div>
+        </div>
+      </div>
+
+      <!-- Right Side: eFootball Context-Sensitive Attack / Defense Diamond Pad -->
+      <div id="mobile-match-pad" class="mobile-match-pad">
+        <button id="mbtn-curve" class="mbtn mbtn-chip">CURVE</button>
+        <button id="mbtn-through" class="mbtn mbtn-through"><span class="mbtn-lbl">THROUGH</span></button>
+        <button id="mbtn-lob" class="mbtn mbtn-lob"><span class="mbtn-lbl">CROSS</span></button>
+        <button id="mbtn-pass" class="mbtn mbtn-pass"><span class="mbtn-lbl">PASS</span></button>
+        <button id="mbtn-shoot" class="mbtn mbtn-shoot"><span class="mbtn-lbl">SHOOT</span><span class="mbtn-sub">↓ CURVE</span></button>
+        <button id="mbtn-dash" class="mbtn mbtn-dash"><span class="mbtn-lbl">DASH</span></button>
+      </div>
+
+      <!-- Penalty Mode (Kicker Touch Pad) -->
+      <div id="mobile-pen-kick-pad" class="mobile-pen-pad hidden">
+        <button id="mbtn-pen-panenka" class="mbtn mbtn-through"><span class="mbtn-lbl">PANENKA</span></button>
+        <button id="mbtn-pen-curve" class="mbtn mbtn-lob"><span class="mbtn-lbl">CURVE</span></button>
+        <button id="mbtn-pen-shoot" class="mbtn mbtn-shoot"><span class="mbtn-lbl">SHOOT</span></button>
+      </div>
+
+      <!-- Penalty Mode (Goalkeeper 5-Zone Instant Dive Pad) -->
+      <div id="mobile-pen-gk-pad" class="mobile-pen-gk-pad hidden">
+        <button class="mpgk-btn" data-side="-1" data-high="1">↖ TOP LEFT</button>
+        <button class="mpgk-btn mpgk-center" data-side="0" data-high="0">● STAY CENTER</button>
+        <button class="mpgk-btn" data-side="1" data-high="1">TOP RIGHT ↗</button>
+        <button class="mpgk-btn" data-side="-1" data-high="0">↙ LOW LEFT</button>
+        <button class="mpgk-btn" data-side="1" data-high="0">LOW RIGHT ↘</button>
       </div>
     </div>
   </div>

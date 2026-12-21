@@ -37,6 +37,25 @@ export function hypot3(x, y, z) {
 }
 
 /**
+ * Exact squared distance from point (px, pz) to 2D line segment (ax, az)-(bx, bz)
+ * for swept anti-tunneling collision detection!
+ */
+export function segmentPointDist2DSq(ax, az, bx, bz, px, pz) {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const wx = px - ax;
+  const wz = pz - az;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-8) return wx * wx + wz * wz;
+  const t = clamp((wx * vx + wz * vz) / lenSq, 0, 1);
+  const cx = ax + t * vx;
+  const cz = az + t * vz;
+  const dx = px - cx;
+  const dz = pz - cz;
+  return dx * dx + dz * dz;
+}
+
+/**
  * Clamp and sanitize ball state to guarantee zero NaN / Infinity / underground states.
  */
 export function sanitizeBallState(b) {
@@ -76,6 +95,9 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
 
   const events = [];
   const R = PHYS.BALL_RADIUS;
+  const prevVx = b.vx;
+  const prevVy = b.vy;
+  const prevVz = b.vz;
   const speed3 = hypot3(b.vx, b.vy, b.vz);
   const onGround = b.y <= R + 0.003 && Math.abs(b.vy) <= 0.05;
 
@@ -166,13 +188,13 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
     }
   }
 
-  // Integrate position
+  // Second-order RK2 Midpoint Position Integration (O(dt^2) accuracy!)
   const prevX = b.x;
   const prevY = b.y;
   const prevZ = b.z;
-  b.x += b.vx * dt;
-  b.y += b.vy * dt;
-  b.z += b.vz * dt;
+  b.x += (prevVx + b.vx) * 0.5 * dt;
+  b.y += (prevVy + b.vy) * 0.5 * dt;
+  b.z += (prevVz + b.vz) * 0.5 * dt;
 
   // === 3. GRASS BOUNCE WITH SPIN-BOUNCE COUPLING ===
   if (b.y < R) {
@@ -253,9 +275,39 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
     } else {
       for (const side of sides) {
         const gx = side * halfLen;
+        let hitCornerWeld = false;
+
+        // 4.0 Explicit 3D Top-Corner Post/Crossbar Weld Sphere Collision (prevents double-bounce!)
+        for (const sz of [-1, 1]) {
+          const pz = sz * goalHalfW;
+          const dx = b.x - gx;
+          const dy = b.y - goalH;
+          const dz = b.z - pz;
+          const dist3 = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          const minD = R + PR;
+          if (dist3 < minD && dist3 > 0.00001) {
+            const nx = dx / dist3;
+            const ny = dy / dist3;
+            const nz = dz / dist3;
+            b.x = gx + nx * (minD + 0.004);
+            b.y = Math.max(R, goalH + ny * (minD + 0.004));
+            b.z = pz + nz * (minD + 0.004);
+            const vn = b.vx * nx + b.vy * ny + b.vz * nz;
+            if (vn < 0) {
+              b.vx -= (1 + PHYS.POST_RESTITUTION) * vn * nx;
+              b.vy -= (1 + PHYS.POST_RESTITUTION) * vn * ny;
+              b.vz -= (1 + PHYS.POST_RESTITUTION) * vn * nz;
+              b.spinX *= 0.4;
+              b.spinY *= 0.4;
+              events.push({ type: 'post', part: 'post', side });
+              hitCornerWeld = true;
+            }
+          }
+        }
+        if (hitCornerWeld) continue;
 
         // 4a. Left & Right Vertical Goalposts (true 2D XZ circle-vs-circle cylinder collision!)
-        if (b.y <= goalH + R) {
+        if (b.y < goalH) {
           for (const sz of [-1, 1]) {
             const pz = sz * goalHalfW;
             const dx = b.x - gx;
@@ -280,7 +332,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
         }
 
         // 4b. Horizontal Crossbar (true 2D XY circle-vs-circle collision — supports authentic Bar-and-In!)
-        if (Math.abs(b.z) <= goalHalfW + PR * 0.5) {
+        if (Math.abs(b.z) < goalHalfW) {
           const dx = b.x - gx;
           const dy = b.y - goalH;
           const dist = Math.hypot(dx, dy);

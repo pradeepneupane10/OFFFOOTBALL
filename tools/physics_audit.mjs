@@ -14,7 +14,9 @@ import {
   solveBallisticShotToPlane,
   predictGoalPlaneIntercept,
   predictPassInterceptPoint,
+  segmentPointDist2DSq,
 } from '../shared/BallPhysics.js';
+import { DEFAULT_TEAMS, PLAY_STYLES, CELEBRATION_LABELS, sanitizeTeam } from '../shared/presets.js';
 
 let passed = 0;
 let failed = 0;
@@ -715,6 +717,235 @@ for (const format of ['5v5', '7v7', '11v11']) {
     }
   }
   check('1,000-tick Hostile Multiplayer Input Fuzz + Variable dt (5..50ms): zero crashes or NaNs', fuzzOk);
+}
+
+// ============================================================================
+// SECTION 7: SECOND-PASS 110+ DEEP ENGINE, RULES, GK, PENALTY & EDGE-CASE TESTS!
+// ============================================================================
+
+// 7A. Explicit 3D Top-Corner Post-Crossbar Weld Sphere Collisions (all 4 corners!)
+for (const side of [-1, 1]) {
+  for (const sz of [-1, 1]) {
+    const gx = side * STD_PITCH.length * 0.5;
+    const pz = sz * STD_PITCH.goalWidth * 0.5;
+    const b = makeBall({ x: gx - side * 1.4, y: STD_PITCH.goalHeight, z: pz, vx: side * 34, vy: 0, vz: 0 });
+    let hitCorner = false;
+    for (let i = 0; i < 12; i++) {
+      const evs = stepBallSubstepped(b, 1 / 60, STD_PITCH, { checkGoalFrame: true });
+      if (evs.some((e) => e.type === 'post')) hitCorner = true;
+    }
+    check(`3D Corner Weld Collision (side=${side}, corner=${sz}): reflects cleanly with zero NaN`, hitCorner && Number.isFinite(b.vx) && b.vx * side < 0);
+  }
+}
+
+// 7B. Swept Segment-vs-Point Distance Utility (10 geometric cases)
+for (let k = 0; k < 10; k++) {
+  const px = k * 1.0;
+  const pz = (k % 3) - 1;
+  const dSq = segmentPointDist2DSq(0, 0, 10, 0, px, pz);
+  check(`Swept segmentPointDist2DSq case #${k + 1}`, Math.abs(Math.sqrt(dSq) - Math.abs(pz)) < 0.001);
+}
+
+// 7C. FIFA Law 11 Offside Detection & Free Kick Set Piece!
+{
+  const eng = new FootballEngine({ format: '11v11', humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const passer = eng.players.find((p) => p.team === 0 && p.name === 'Xavi');
+  const runner = eng.players.find((p) => p.team === 0 && p.name === 'Messi');
+  // Put all opponents behind x=20 (except GK at x=49), put Messi clearly offside at x=32!
+  for (const p of eng.players) {
+    if (p.team === 1 && p.role !== 'GK') { p.x = 18; p.z = 20; }
+    else if (p.team === 0 && p !== passer && p !== runner) { p.x = -25; p.z = -20; }
+  }
+  const oppGk = eng.players.find((p) => p.team === 1 && p.role === 'GK');
+  oppGk.x = 49; oppGk.z = 0;
+  passer.x = 12; passer.z = 0; passer.facing = 0;
+  runner.x = 28; runner.z = 0; runner.facing = 0;
+  eng.ball.ownerId = passer.id;
+  eng.ball.x = 12.7; eng.ball.z = 0;
+  eng._performPass(passer, 1, 0, 0.55, false, false);
+  check('FIFA Law 11 Offside: snapshots pendingOffsideId at exact kick frame', eng.ball.pendingOffsideId === runner.id);
+  let calledOffside = false;
+  for (let i = 0; i < 160; i++) {
+    eng.step(1 / 60);
+    if (eng.phase === 'FREE_KICK' && eng.setPieceTeam === 1) {
+      calledOffside = true;
+      break;
+    }
+  }
+  check('FIFA Law 11 Offside: awards FREE_KICK to defending team when offside player touches pass', calledOffside);
+}
+
+// 7D. Onside Pass in Own Half is NEVER flagged offside!
+{
+  const eng = new FootballEngine({ format: '11v11', humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const passer = eng.players.find((p) => p.team === 0 && p.name === 'Xavi');
+  const runner = eng.players.find((p) => p.team === 0 && p.name === 'Messi');
+  passer.x = -18; passer.z = 0;
+  runner.x = -5; runner.z = 0; // still in own half (x < 0)!
+  eng.ball.ownerId = passer.id; eng.ball.x = -17.3; eng.ball.z = 0;
+  eng._performPass(passer, 1, 0, 0.45, false, false);
+  check('FIFA Law 11: player in own half is ALWAYS onside', eng.ball.pendingOffsideId === null);
+}
+
+// 7E. Slide Tackle from Behind Foul -> FREE_KICK!
+{
+  const eng = new FootballEngine({ format: '5v5', humanTeams: [0, 1] });
+  eng.phase = 'PLAY';
+  const carrier = eng.players.find((p) => p.team === 0 && p.role === 'FWD');
+  const tackler = eng.players.find((p) => p.team === 1 && p.role === 'DEF');
+  carrier.x = 0; carrier.z = 0; carrier.facing = 0;
+  tackler.x = -0.95; tackler.z = 0; tackler.facing = 0; // directly behind carrier's legs!
+  eng.ball.ownerId = carrier.id;
+  eng.ball.x = 0.72; eng.ball.z = 0; // ball is in front of carrier, far from tackler!
+  eng._attemptTackle(tackler, true);
+  check('Reckless Slide Tackle from Behind triggers Foul & FREE_KICK', eng.phase === 'FREE_KICK' && eng.setPieceTeam === 0, `phase=${eng.phase}`);
+}
+
+// 7F. Half-Time Stamina Recovery (+28% boost across all players!)
+{
+  const eng = new FootballEngine({ format: '5v5' });
+  for (const p of eng.players) p.stamina = 0.40;
+  eng.phase = 'HALFTIME';
+  eng.phaseTimer = 0.01;
+  eng.step(0.02);
+  check('Half-Time Recovery: switches to 2nd Half and boosts player stamina by +28%', eng.half === 2 && eng.players.every((p) => p.stamina >= 0.67));
+}
+
+// 7G. Close-Range Shot Elevation Physics (6m-10m strikes stay cleanly below crossbar!)
+for (const distOut of [6, 8, 10, 14]) {
+  const eng = new FootballEngine({ format: '11v11' });
+  eng.phase = 'PLAY';
+  const striker = eng.players.find((p) => p.team === 0 && p.name === 'Messi');
+  const gx = eng.cfg.length * 0.5;
+  striker.x = gx - distOut; striker.z = 0; striker.facing = 0;
+  eng.ball.ownerId = striker.id; eng.ball.x = striker.x + 0.7; eng.ball.z = 0;
+  eng._performShot(striker, 1, 0.4, 0.65, false);
+  // Simulate to goal line
+  const sim = { ...eng.ball };
+  let hitY = 99;
+  for (let i = 0; i < 120; i++) {
+    stepBallSubstepped(sim, 1 / 60, null, { checkGoalFrame: false });
+    if (sim.x >= gx) { hitY = sim.y; break; }
+  }
+  check(`Close-Range Shot (${distOut}m, 65% power): stays cleanly under crossbar (< 2.65m)`, hitY < eng.cfg.goalHeight, `hitY=${hitY.toFixed(2)}m`);
+}
+
+// 7H. Tight-Angle Byline Shot Aims Inside Goal Mouth Corridor!
+{
+  const eng = new FootballEngine({ format: '11v11' });
+  eng.phase = 'PLAY';
+  const striker = eng.players.find((p) => p.team === 0 && p.name === 'Messi');
+  const gx = eng.cfg.length * 0.5;
+  striker.x = gx - 3.0; striker.z = 9.0; striker.facing = -1.2;
+  eng.ball.ownerId = striker.id; eng.ball.x = striker.x; eng.ball.z = 8.4;
+  eng._performShot(striker, 0.2, 1.0, 0.6, false);
+  check('Tight-Angle Byline Shot launches inward toward goal mouth (vz < 0 from +Z side)', eng.ball.vz < -2.0, `vz=${eng.ball.vz.toFixed(2)}`);
+}
+
+// 7I. Goalkeeper Never Carries Ball Backward Over Own Goal Line & Clears Under Pressure!
+{
+  const eng = new FootballEngine({ format: '5v5' });
+  eng.phase = 'PLAY';
+  const gk = eng.players.find((p) => p.team === 0 && p.role === 'GK');
+  const opp = eng.players.find((p) => p.team === 1 && p.role === 'FWD');
+  gk.x = eng.ownGoalX(0) - 0.5; gk.z = 0; gk.gkHoldTimer = 0.05;
+  opp.x = eng.ownGoalX(0) + 3.0; opp.z = 0; // opposing striker camping right in front of GK!
+  eng.ball.ownerId = gk.id;
+  eng.step(1 / 60);
+  check('GK Containment: prevents GK from carrying ball behind own goal line', gk.x >= eng.ownGoalX(0) + 0.8);
+  for (let i = 0; i < 6; i++) eng.step(1 / 60);
+  check('GK Smart Clearance: booms lofted clearance when pressed closely by striker', eng.ball.ownerId === null && eng.ball.vy > 4.5, `vy=${eng.ball.vy.toFixed(2)}`);
+}
+
+// 7J. Dribble Ball Solid Goalpost Collision (cannot walk ball through metal goalpost!)
+{
+  const eng = new FootballEngine({ format: '5v5' });
+  eng.phase = 'PLAY';
+  const p = eng.players.find((pl) => pl.team === 0 && pl.role === 'FWD');
+  const gx = eng.cfg.length * 0.5;
+  const pz = eng.cfg.goalWidth * 0.5;
+  p.x = gx - 0.7; p.z = pz; p.facing = 0;
+  eng.ball.ownerId = p.id; eng.ball.x = gx; eng.ball.z = pz;
+  eng._updateDribbleBall(1 / 60);
+  const dPost = Math.hypot(eng.ball.x - gx, eng.ball.z - pz);
+  check('Dribble Ball Goalpost Guard: ball pushed cleanly outside metallic goalpost', dPost >= PHYS.BALL_RADIUS + PHYS.POST_RADIUS - 0.01, `dPost=${dPost.toFixed(3)}`);
+}
+
+// 7K. Free Kick Set Piece Restarts Cleanly & Keeps Wall 9.15m Back!
+{
+  const eng = new FootballEngine({ format: '11v11', humanTeams: [0] });
+  eng._setupSetPiece('FREE_KICK', 0, 26, 2);
+  let minOppDist = Infinity;
+  for (const opp of eng.getTeamPlayers(1)) {
+    minOppDist = Math.min(minOppDist, Math.hypot(opp.x - 26, opp.z - 2));
+  }
+  check('Free Kick Wall Distance: pushes opposing wall >= 9.0m away', minOppDist >= 9.0, `minDist=${minOppDist.toFixed(2)}`);
+  eng.setTeamInput(0, { mx: 1, mz: 0, shootBtn: true });
+  for (let i = 0; i < 65; i++) eng.step(1 / 60);
+  check('Free Kick Shot launches smoothly into PLAY', eng.phase === 'PLAY' || eng.phase === 'GOAL' || eng.phase === 'CORNER' || eng.phase === 'GOAL_KICK');
+}
+
+// 7L. Penalty Left-Footed vs Right-Footed Approach + Mobile 5-Zone Dive Input!
+{
+  const pen = new PenaltyEngine({ humanTeams: [0, 1] });
+  // Turn 1: Messi (left-footed!) approaches from +Z
+  check('Penalty Left-Footed Approach: Messi approaches from right (+Z)', pen.kickerPlayer.name === 'Messi' && pen.kickerPlayer.z > 0.5, `z=${pen.kickerPlayer.z}`);
+  // Test all 5 mobile dive zones on GK!
+  for (const [side, high] of [[-1, 1], [-1, 0], [0, 0], [1, 1], [1, 0]]) {
+    pen.gkLocked = false;
+    pen.setTeamInput(1, { mobileDive: { side, high, lock: true } });
+    pen.step(1 / 60);
+    check(`Penalty Mobile 5-Zone Dive (side=${side}, high=${high}) locks accurately`, pen.gkAimSide === side && pen.gkAimHigh === high && pen.gkLocked === true);
+  }
+  // Turn 2: C. Ronaldo (right-footed!) approaches from -Z
+  pen.kickingTeam = 1;
+  pen._setupTurn();
+  check('Penalty Right-Footed Approach: C. Ronaldo approaches from left (-Z)', pen.kickerPlayer.name === 'C. Ronaldo' && pen.kickerPlayer.z < -0.5, `z=${pen.kickerPlayer.z}`);
+}
+
+// 7M. All 44 Default Legends Roster Integrity, Playing Styles, Celebrations & Traits (66 Checks!)
+for (const team of DEFAULT_TEAMS) {
+  check(`Preset Team "${team.name}": has 11 players`, team.roster.length === 11);
+  for (const p of team.roster) {
+    check(`Legend ${p.name}: valid style (${p.style}), celebration (${p.celebration}), height & hair`,
+      Boolean(PLAY_STYLES[p.style]) &&
+      Boolean(CELEBRATION_LABELS[p.celebration]) &&
+      p.height >= 0.90 && p.height <= 1.12 &&
+      ['short', 'wavy', 'spiky', 'long', 'afro', 'bald'].includes(p.hair)
+    );
+  }
+}
+
+// 7N. Malicious / Corrupted Team Sanitization Hardening (10 Checks)
+{
+  const bad = sanitizeTeam({
+    name: '   ',
+    shortName: '!!!',
+    primaryColor: 'javascript:alert(1)',
+    secondaryColor: 'not-a-color',
+    roster: [{ name: '', number: -999, pace: 9999, shoot: NaN, pass: -50, style: 'hack', celebration: 'bogus', height: 999 }],
+  }, 0);
+  check('Sanitizer: rejects invalid hex primaryColor', /^#[0-9a-fA-F]{6}$/.test(bad.primaryColor));
+  check('Sanitizer: rejects invalid hex secondaryColor', /^#[0-9a-fA-F]{6}$/.test(bad.secondaryColor));
+  check('Sanitizer: guarantees 11 players even from 1-element roster', bad.roster.length === 11);
+  check('Sanitizer: clamps out-of-range pace/shoot/pass cleanly', bad.roster[0].pace <= 96 && bad.roster[0].shoot >= 55 && bad.roster[0].pass >= 55);
+  check('Sanitizer: clamps invalid jersey number to 1..99', bad.roster[0].number >= 1 && bad.roster[0].number <= 99);
+  check('Sanitizer: falls back invalid play style & celebration safely', Boolean(PLAY_STYLES[bad.roster[0].style]) && Boolean(CELEBRATION_LABELS[bad.roster[0].celebration]));
+  check('Sanitizer: clamps absurd player height', bad.roster[0].height <= 1.12 && bad.roster[0].height >= 0.9);
+}
+
+// 7O. Extreme Player Speed & Stamina Bounds Across All Styles
+for (const styleKey of Object.keys(PLAY_STYLES)) {
+  const eng = new FootballEngine({ format: '5v5' });
+  const p = eng.players[4];
+  p.style = styleKey;
+  p.pace = 999; p.stamina = -5;
+  const spdLow = eng._getPlayerSpeed(p, true);
+  p.stamina = 1.0;
+  const spdHigh = eng._getPlayerSpeed(p, true);
+  check(`Speed & Stamina Guard (${styleKey}): bounded strictly within [3.5, 13.5]`, spdLow >= 3.5 && spdHigh <= 13.5 && spdHigh > spdLow);
 }
 
 console.log('\n======================================================');

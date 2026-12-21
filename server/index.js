@@ -52,9 +52,9 @@ app.get('/api/network', (_req, res) => {
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: 32 * 1024 });
 
-// Keep WebSocket connections alive behind Render / cloud load balancers
+// Keep WebSocket connections alive behind Render / cloud load balancers + prune stale rooms
 const wsHeartbeat = setInterval(() => {
   for (const client of wss.clients) {
     if (client.isAlive === false) {
@@ -63,6 +63,14 @@ const wsHeartbeat = setInterval(() => {
     }
     client.isAlive = false;
     client.ping();
+  }
+  // Prune any stale abandoned rooms (>2 hours old)
+  const now = Date.now();
+  for (const [code, room] of rooms.entries()) {
+    if (now - (room.lastActive || now) > 2 * 60 * 60 * 1000) {
+      stopRoomMatch(room);
+      rooms.delete(code);
+    }
   }
 }, 25000);
 
@@ -213,6 +221,27 @@ wss.on('connection', (ws) => {
   let currentRoom = null;
   let mySlot = -1;
 
+  const detachCurrentRoom = () => {
+    if (!currentRoom || mySlot === -1) return;
+    currentRoom.slots[mySlot] = null;
+    const remaining = currentRoom.slots.filter(Boolean);
+    if (remaining.length === 0) {
+      stopRoomMatch(currentRoom);
+      rooms.delete(currentRoom.code);
+    } else {
+      if (mySlot === 0 && currentRoom.slots[1]) {
+        currentRoom.slots[0] = currentRoom.slots[1];
+        currentRoom.slots[1] = null;
+        safeSend(currentRoom.slots[0].ws, { type: 'room_joined', code: currentRoom.code, slotIndex: 0 });
+      }
+      stopRoomMatch(currentRoom);
+      broadcastRoom(currentRoom, { type: 'peer_left', message: 'Opponent disconnected. Returned to lobby.' });
+      broadcastRoom(currentRoom, buildLobbyPayload(currentRoom));
+    }
+    currentRoom = null;
+    mySlot = -1;
+  };
+
   ws.on('message', (raw) => {
     let msg;
     try {
@@ -220,19 +249,24 @@ wss.on('connection', (ws) => {
     } catch {
       return;
     }
+    if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'create_room') {
+      detachCurrentRoom(); // Prevent zombie rooms if client re-hosts on same socket!
       const code = generateRoomCode();
       const team = sanitizeTeam(msg.team, 0);
+      const validDiff = ['easy', 'medium', 'pro'].includes(msg.difficulty) ? msg.difficulty : 'medium';
+      const safeHalfSec = Math.max(45, Math.min(360, Number(msg.halfDurationSec) || 120));
       const room = {
         code,
         status: 'LOBBY',
+        lastActive: Date.now(),
         settings: {
           gameMode: msg.gameMode === 'penalty' ? 'penalty' : 'match',
           format: FORMAT_CONFIGS[msg.format] ? msg.format : '11v11',
-          halfDurationSec: Number(msg.halfDurationSec) || 120,
-          difficulty: msg.difficulty || 'medium',
-          stadiumTime: msg.stadiumTime || 'night',
+          halfDurationSec: safeHalfSec,
+          difficulty: validDiff,
+          stadiumTime: msg.stadiumTime === 'day' ? 'day' : 'night',
         },
         slots: [
           {
@@ -256,6 +290,7 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'join_room') {
+      detachCurrentRoom();
       const code = String(msg.code || '').trim().toUpperCase();
       const room = rooms.get(code);
       if (!room) {
@@ -272,6 +307,7 @@ wss.on('connection', (ws) => {
         return;
       }
 
+      room.lastActive = Date.now();
       room.slots[openIdx] = {
         ws,
         playerName: String(msg.playerName || 'Colleague').slice(0, 18),
@@ -287,6 +323,7 @@ wss.on('connection', (ws) => {
     }
 
     if (!currentRoom || mySlot === -1) return;
+    currentRoom.lastActive = Date.now();
 
     if (msg.type === 'update_slot') {
       const slot = currentRoom.slots[mySlot];
@@ -301,9 +338,9 @@ wss.on('connection', (ws) => {
     if (msg.type === 'update_settings' && mySlot === 0) {
       if (msg.gameMode === 'penalty' || msg.gameMode === 'match') currentRoom.settings.gameMode = msg.gameMode;
       if (msg.format && FORMAT_CONFIGS[msg.format]) currentRoom.settings.format = msg.format;
-      if (msg.halfDurationSec) currentRoom.settings.halfDurationSec = Number(msg.halfDurationSec);
-      if (msg.difficulty) currentRoom.settings.difficulty = msg.difficulty;
-      if (msg.stadiumTime) currentRoom.settings.stadiumTime = msg.stadiumTime;
+      if (msg.halfDurationSec) currentRoom.settings.halfDurationSec = Math.max(45, Math.min(360, Number(msg.halfDurationSec) || 120));
+      if (['easy', 'medium', 'pro'].includes(msg.difficulty)) currentRoom.settings.difficulty = msg.difficulty;
+      if (msg.stadiumTime === 'day' || msg.stadiumTime === 'night') currentRoom.settings.stadiumTime = msg.stadiumTime;
       broadcastRoom(currentRoom, buildLobbyPayload(currentRoom));
       return;
     }
@@ -313,12 +350,13 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (msg.type === 'input' && currentRoom.engine) {
+    if (msg.type === 'input' && currentRoom.engine && msg.input && typeof msg.input === 'object') {
       currentRoom.engine.setTeamInput(mySlot, msg.input);
       return;
     }
 
     if (msg.type === 'toggle_pause' && currentRoom.engine) {
+      if (currentRoom.engine.phase === 'FULLTIME' || currentRoom.engine.phase === 'HALFTIME') return;
       currentRoom.engine.setPaused(!currentRoom.engine.paused);
       broadcastEngineSnapshot(currentRoom, 'match_snapshot', false);
       return;
@@ -336,28 +374,7 @@ wss.on('connection', (ws) => {
     }
   });
 
-  ws.on('close', () => {
-    if (!currentRoom || mySlot === -1) return;
-    currentRoom.slots[mySlot] = null;
-
-    const remaining = currentRoom.slots.filter(Boolean);
-    if (remaining.length === 0) {
-      stopRoomMatch(currentRoom);
-      rooms.delete(currentRoom.code);
-    } else {
-      // Promote remaining player to host if host left
-      if (mySlot === 0 && currentRoom.slots[1]) {
-        currentRoom.slots[0] = currentRoom.slots[1];
-        currentRoom.slots[1] = null;
-        safeSend(currentRoom.slots[0].ws, { type: 'room_joined', code: currentRoom.code, slotIndex: 0 });
-      }
-      stopRoomMatch(currentRoom);
-      broadcastRoom(currentRoom, { type: 'peer_left', message: 'Opponent disconnected. Returned to lobby.' });
-      broadcastRoom(currentRoom, buildLobbyPayload(currentRoom));
-    }
-    currentRoom = null;
-    mySlot = -1;
-  });
+  ws.on('close', detachCurrentRoom);
 });
 
 server.listen(PORT, '0.0.0.0', () => {

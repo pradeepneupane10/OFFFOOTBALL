@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { SKIN_TONES, HAIR_COLORS, PLAY_STYLES } from '/shared/presets.js';
 
 function lerp(a, b, t) {
@@ -18,17 +19,26 @@ export class StadiumRenderer {
     this.canvas = canvas;
     this.nameplateContainer = nameplateContainer;
 
+    this.isMobileGpu = window.matchMedia?.('(pointer: coarse)')?.matches || window.innerWidth < 900;
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: !this.isMobileGpu,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobileGpu ? 1.65 : 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = 1.15;
+
+    // Reusable scratch math objects (ZERO per-frame GC allocations -> silky 60 FPS on mobile!)
+    this._tmpAxis = new THREE.Vector3();
+    this._tmpQuat = new THREE.Quaternion();
+    this._tmpProj = new THREE.Vector3();
+    this._tmpDummy = new THREE.Object3D();
+    this._tmpPos = new THREE.Vector3();
+    this._tmpLook = new THREE.Vector3();
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 420);
@@ -172,8 +182,9 @@ export class StadiumRenderer {
     this.sunLight = new THREE.DirectionalLight(0xfff6e5, 1.65);
     this.sunLight.position.set(28, 56, 32);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    const shadowRes = this.isMobileGpu ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.width = shadowRes;
+    this.sunLight.shadow.mapSize.height = shadowRes;
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 180;
     const d = 66;
@@ -750,38 +761,161 @@ export class StadiumRenderer {
     }
   }
 
-  _createBackNumberTexture(primaryHex, secondaryHex, name, number) {
+  _createProJerseyTexture(primaryHex, secondaryHex, teamShort, name, number) {
+    // 512x512 Pro Kit Atlas: Left half (0..256) = Front (Club Crest + Sponsor), Right half (256..512) = Back (Name + Number!)
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = primaryHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle modern woven vertical pinstripe + diagonal chevron kit pattern
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.065)';
+    for (let x = 0; x < 512; x += 22) {
+      ctx.fillRect(x, 0, 7, 512);
+    }
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.06)';
+    for (let y = 0; y < 512; y += 36) {
+      ctx.fillRect(0, y, 512, 4);
+    }
+
+    // Subtle waist/side contrast accent
+    ctx.fillStyle = secondaryHex;
+    ctx.globalAlpha = 0.22;
+    ctx.fillRect(0, 478, 512, 34);
+    ctx.globalAlpha = 1.0;
+
+    // === LEFT HALF (0..256): FRONT CHEST ===
+    // Circular Club Crest on left chest (viewer right at x ~ 172)
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(174, 152, 24, 0, Math.PI * 2);
+    ctx.fillStyle = '#091326';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = secondaryHex;
+    ctx.stroke();
+    ctx.font = '900 16px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = secondaryHex;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(teamShort || 'FC').slice(0, 3), 174, 153);
+    ctx.restore();
+
+    // Small manufacturer/star emblem on right chest
+    ctx.fillStyle = secondaryHex;
+    ctx.fillRect(70, 145, 26, 6);
+    ctx.fillRect(76, 155, 18, 5);
+
+    // Sleek chest sponsor graphic ("OFFICE FC")
+    ctx.font = '900 24px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = secondaryHex;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('OFFICE FC', 128, 255);
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.fillRect(82, 274, 92, 4);
+
+    // === RIGHT HALF (256..512): BACK OF JERSEY (LEGEND NAME & BOLD NUMBER) ===
+    const displayName = String(name || '').toUpperCase().slice(0, 13);
+    ctx.font = '900 28px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = secondaryHex;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.strokeText(displayName, 384, 126);
+    ctx.fillText(displayName, 384, 126);
+
+    ctx.font = '900 156px "Segoe UI", system-ui, sans-serif';
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(0,0,0,0.38)';
+    ctx.strokeText(String(number), 384, 286);
+    ctx.fillText(String(number), 384, 286);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false; // glTF 2.0 standard V-down UV orientation!
+    return tex;
+  }
+
+  _createFaceTexture(skinHex, hairHex, hasBeard) {
     const c = document.createElement('canvas');
     c.width = 256;
     c.height = 256;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = primaryHex;
+
+    // Base skin fill + soft realistic facial depth gradient
+    ctx.fillStyle = skinHex;
     ctx.fillRect(0, 0, 256, 256);
 
-    // Subtle jersey fabric weave lines
-    ctx.fillStyle = 'rgba(255,255,255,0.06)';
-    for (let x = 0; x < 256; x += 18) {
-      ctx.fillRect(x, 0, 5, 256);
+    const shade = ctx.createRadialGradient(128, 120, 20, 128, 128, 132);
+    shade.addColorStop(0, 'rgba(255, 240, 225, 0.14)');
+    shade.addColorStop(0.7, 'rgba(0, 0, 0, 0.0)');
+    shade.addColorStop(1, 'rgba(60, 25, 10, 0.22)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Subtle warm cheekbones
+    ctx.fillStyle = 'rgba(215, 90, 75, 0.10)';
+    ctx.beginPath(); ctx.ellipse(80, 148, 22, 14, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(176, 148, 22, 14, 0, 0, Math.PI * 2); ctx.fill();
+
+    // Expressive Eyebrows (flipY=false -> V=0 is chin at top of canvas? Wait: in glTF flipY=false, V=0 is TOP of canvas y=0, V=1 is BOTTOM y=256!)
+    // In our Blender head_uv: v = (co.z - 1.56)/0.27 -> Chin is v~0.08 (y~20), Eyes are v~0.52 (y~133), Forehead is v~0.75 (y~192)
+    // Wait: with flipY=true (default Three.js CanvasTexture!), v=0 is BOTTOM (y=256) and v=1 is TOP (y=0)! Let's use flipY=true for face so y=0 is TOP of head (natural painting!).
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.fillStyle = skinHex;
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Eyebrows (y ~ 102)
+    ctx.strokeStyle = hairHex;
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(74, 104); ctx.quadraticCurveTo(94, 96, 112, 103); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(144, 103); ctx.quadraticCurveTo(162, 96, 182, 104); ctx.stroke();
+
+    // Natural Shaded Eyes with Iris & Catchlights (y ~ 122)
+    for (const ex of [94, 162]) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath(); ctx.ellipse(ex, 122, 15, 9, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#2c1e16';
+      ctx.beginPath(); ctx.arc(ex, 122, 7.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#09090b';
+      ctx.beginPath(); ctx.arc(ex, 122, 3.8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(ex - 2.5, 119.5, 2.2, 0, Math.PI * 2); ctx.fill();
+      // Upper lash line
+      ctx.strokeStyle = 'rgba(20, 14, 10, 0.72)';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.arc(ex, 124, 15, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke();
     }
 
-    // Legend Name above number (authentic FIFA / eFootball kit printing!)
-    const displayName = String(name || '').toUpperCase().slice(0, 12);
-    ctx.font = '900 32px "Segoe UI", system-ui, sans-serif';
-    ctx.fillStyle = secondaryHex;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(displayName, 128, 46);
+    // Subtle Nose shadow (y ~ 152)
+    ctx.fillStyle = 'rgba(70, 35, 18, 0.24)';
+    ctx.beginPath(); ctx.ellipse(128, 156, 12, 6, 0, 0, Math.PI * 2); ctx.fill();
 
-    // Bold back jersey number with subtle outline
-    ctx.font = '900 138px "Segoe UI", system-ui, sans-serif';
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.strokeText(String(number), 128, 158);
-    ctx.fillText(String(number), 128, 158);
+    // Natural Athletic Mouth / Lips (y ~ 182)
+    ctx.strokeStyle = 'rgba(135, 58, 48, 0.75)';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(106, 182); ctx.quadraticCurveTo(128, 188, 150, 182); ctx.stroke();
+
+    // Optional clean athletic stubble/beard shading around jaw & chin
+    if (hasBeard) {
+      ctx.fillStyle = hairHex;
+      ctx.globalAlpha = 0.36;
+      ctx.beginPath();
+      ctx.ellipse(128, 206, 54, 42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1.0;
+    }
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.flipY = false;
+    tex.flipY = false; // glTF 2.0 standard V-down UV orientation!
     return tex;
   }
 
@@ -797,62 +931,75 @@ export class StadiumRenderer {
     const hairStyle = p.hair || 'short';
     const hasBeard = Boolean(p.beard);
 
+    const jerseyTex = this._createProJerseyTexture(jerseyColor, accentColor, teamStyle.shortName, p.name, p.number);
+    const faceTex = this._createFaceTexture(skinHex, hairHex, hasBeard);
+
     const matJersey = new THREE.MeshStandardMaterial({ color: jerseyColor, roughness: 0.56, metalness: 0.03 });
-    const matTrim = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.48, metalness: 0.06 });
+    const matJerseyTorso = new THREE.MeshStandardMaterial({ map: jerseyTex, roughness: 0.55, metalness: 0.03 });
+    const matTrim = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.46, metalness: 0.06 });
     const matShorts = new THREE.MeshStandardMaterial({ color: shortsColor, roughness: 0.65, metalness: 0.02 });
     const matSocks = new THREE.MeshStandardMaterial({ color: jerseyColor, roughness: 0.70, metalness: 0.0 });
-    const matSkin = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.58, metalness: 0.0 });
-    const matHair = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.72, metalness: 0.02 });
-    const matBoot = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.34, metalness: 0.22 });
-    const matBootAccent = new THREE.MeshStandardMaterial({ color: bootAccentHex, roughness: 0.30, metalness: 0.25 });
-    const matGlove = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42, metalness: 0.04 });
-    const matBackNum = new THREE.MeshStandardMaterial({
-      map: this._createBackNumberTexture(jerseyColor, accentColor, p.name, p.number),
-      roughness: 0.55,
-      metalness: 0.02,
-    });
+    const matSkin = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.54, metalness: 0.0 });
+    const matFace = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.50, metalness: 0.0 });
+    const matHair = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.70, metalness: 0.03 });
+    const matBoot = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.30, metalness: 0.24 });
+    const matBootAccent = new THREE.MeshStandardMaterial({ color: bootAccentHex, roughness: 0.28, metalness: 0.28 });
+    const matGlove = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.40, metalness: 0.04 });
 
-    // Character container scaled by realistic legend height & athletic build!
+    const disposables = [
+      jerseyTex, faceTex, matJersey, matJerseyTorso, matTrim, matShorts,
+      matSocks, matSkin, matFace, matHair, matBoot, matBootAccent, matGlove,
+    ];
+
     const modelWrap = new THREE.Group();
     const hScale = p.h || 1.0;
     const bScale = p.b || 1.0;
     modelWrap.scale.set(bScale, hScale, bScale);
     root.add(modelWrap);
 
-    let joints = {};
+    const joints = {};
     let isBlenderRig = false;
 
+    const mapMaterial = (origMat) => {
+      const mn = origMat?.name || '';
+      if (mn.includes('Mat_JerseyTorso')) return matJerseyTorso;
+      if (mn.includes('Mat_Jersey')) return matJersey;
+      if (mn.includes('Mat_Trim')) return matTrim;
+      if (mn.includes('Mat_Shorts')) return matShorts;
+      if (mn.includes('Mat_Socks')) return matSocks;
+      if (mn.includes('Mat_Face')) return matFace;
+      if (mn.includes('Mat_Skin')) return matSkin;
+      if (mn.includes('Mat_Hair')) return matHair;
+      if (mn.includes('Mat_BootAccent')) return matBootAccent;
+      if (mn.includes('Mat_Boot')) return matBoot;
+      if (mn.includes('Mat_Glove')) return matGlove;
+      return origMat;
+    };
+
     if (this.playerTemplate) {
-      // === CLONE REAL BLENDER-SCULPTED RIGGED FOOTBALLER (.glb) ===
-      const clone = this.playerTemplate.clone(true);
+      // === CLONE SEAMLESS CONTINUOUS SKINNED BLENDER ARMATURE (.glb) ===
+      const clone = SkeletonUtils.clone(this.playerTemplate);
       modelWrap.add(clone);
       isBlenderRig = true;
 
-      // Apply per-legend materials, hairstyle toggles, beard toggle, & GK gloves!
       clone.traverse((obj) => {
         const n = obj.name || '';
-        // Hair style visibility
-        if (n === 'Hair_Short') obj.visible = hairStyle === 'short';
-        else if (n === 'Hair_Wavy') obj.visible = hairStyle === 'wavy';
-        else if (n === 'Hair_Spiky') obj.visible = hairStyle === 'spiky';
-        else if (n === 'Hair_Long') obj.visible = hairStyle === 'long';
-        else if (n === 'Hair_Afro') obj.visible = hairStyle === 'afro';
-        else if (n === 'FacialHair_Beard') obj.visible = hasBeard;
-        else if (n === 'GKGlove_L' || n === 'GKGlove_R') obj.visible = isGk;
-        else if (n === 'HandMesh_L' || n === 'HandMesh_R') obj.visible = !isGk;
+        if (n.startsWith('Hair_Short')) obj.visible = hairStyle === 'short';
+        else if (n.startsWith('Hair_Wavy')) obj.visible = hairStyle === 'wavy';
+        else if (n.startsWith('Hair_Spiky')) obj.visible = hairStyle === 'spiky';
+        else if (n.startsWith('Hair_Long')) obj.visible = hairStyle === 'long';
+        else if (n.startsWith('Hair_Afro')) obj.visible = hairStyle === 'afro';
+        else if (n.startsWith('FacialHair_Beard')) obj.visible = hasBeard;
+        else if (n.startsWith('GKGlove_')) obj.visible = isGk;
 
-        if (obj.isMesh && obj.material) {
-          const mn = obj.material.name || '';
-          if (mn.includes('Mat_Jersey')) obj.material = matJersey;
-          else if (mn.includes('Mat_Trim')) obj.material = matTrim;
-          else if (mn.includes('Mat_Shorts')) obj.material = matShorts;
-          else if (mn.includes('Mat_Socks')) obj.material = matSocks;
-          else if (mn.includes('Mat_Skin')) obj.material = matSkin;
-          else if (mn.includes('Mat_Hair')) obj.material = matHair;
-          else if (mn.includes('Mat_BootAccent')) obj.material = matBootAccent;
-          else if (mn.includes('Mat_Boot')) obj.material = matBoot;
-          else if (mn.includes('Mat_Glove')) obj.material = matGlove;
-          else if (mn.includes('Mat_BackNumber')) obj.material = matBackNum;
+        if (obj.isMesh) {
+          obj.castShadow = true;
+          obj.frustumCulled = false; // prevents skinned meshes popping out during dives/leaps!
+          if (Array.isArray(obj.material)) {
+            obj.material = obj.material.map(mapMaterial);
+          } else if (obj.material) {
+            obj.material = mapMaterial(obj.material);
+          }
         }
       });
 
@@ -867,7 +1014,6 @@ export class StadiumRenderer {
         joints[jn] = clone.getObjectByName(jn) || null;
       }
     } else {
-      // Ultra-light temporary fallback only during the ~20ms while GLB downloads
       const body = new THREE.Group();
       const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.52, 6, 12), matJersey);
       torso.position.y = 1.15;
@@ -879,7 +1025,6 @@ export class StadiumRenderer {
       joints.Pelvis = body;
     }
 
-    // Soft ground shadow disc
     const shadow = new THREE.Mesh(
       new THREE.CircleGeometry(0.50, 18),
       new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.36, depthWrite: false })
@@ -900,6 +1045,7 @@ export class StadiumRenderer {
       root,
       modelWrap,
       joints,
+      disposables,
       isBlenderRig,
       basePelvisY: joints.Pelvis ? joints.Pelvis.position.y : 0.95,
       nameplateEl,
@@ -1269,6 +1415,11 @@ export class StadiumRenderer {
   _clearPlayers() {
     for (const entry of this.playerMeshes.values()) {
       this.scene.remove(entry.root);
+      if (entry.disposables) {
+        for (const d of entry.disposables) {
+          if (d && typeof d.dispose === 'function') d.dispose();
+        }
+      }
       if (entry.nameplateEl && entry.nameplateEl.parentNode) {
         entry.nameplateEl.parentNode.removeChild(entry.nameplateEl);
       }
@@ -1319,13 +1470,12 @@ export class StadiumRenderer {
 
     this.ballMesh.position.set(this.ballInterp.x, this.ballInterp.y, this.ballInterp.z);
 
-    // True World-Space Quaternion Rolling + Airborne 3D Spin (Zero Euler wobble!)
+    // True World-Space Quaternion Rolling + Airborne 3D Spin (Zero Euler wobble, zero GC allocs!)
     const hSpeed = Math.hypot(b.vx, b.vz);
     const onGround = this.ballInterp.y <= 0.30;
-    const tmpAxis = new THREE.Vector3();
-    const tmpQuat = new THREE.Quaternion();
+    const tmpAxis = this._tmpAxis;
+    const tmpQuat = this._tmpQuat;
     if (onGround && hSpeed > 0.05) {
-      // Physical no-slip rolling axis = up x velocity = (vz, 0, -vx) normalized, angle = (hSpeed / R) * dt
       tmpAxis.set(b.vz / hSpeed, 0, -b.vx / hSpeed);
       tmpQuat.setFromAxisAngle(tmpAxis, (hSpeed / 0.26) * dt);
       this.ballMesh.quaternion.premultiply(tmpQuat);
@@ -1378,7 +1528,7 @@ export class StadiumRenderer {
 
     const screenW = window.innerWidth;
     const screenH = window.innerHeight;
-    const projVec = new THREE.Vector3();
+    const projVec = this._tmpProj;
 
     for (const p of snapshot.players) {
       const entry = this.playerMeshes.get(p.id);
@@ -1524,7 +1674,7 @@ export class StadiumRenderer {
     const nearGoalBoost = Math.abs(this.ballInterp.x) > snapshot.pitch.length * 0.32 ? 0.35 : 0;
     this.crowdExcitement = Math.max(nearGoalBoost, this.crowdExcitement - dt * 0.25);
     if (this.crowdMesh && this.crowdBaseMatrices.length > 0) {
-      const dummy = new THREE.Object3D();
+      const dummy = this._tmpDummy;
       const jumpAmp = 0.06 + this.crowdExcitement * 0.45;
       const jumpFreq = 2.6 + this.crowdExcitement * 8.5;
       for (let i = 0; i < this.crowdBaseMatrices.length; i++) {
@@ -1549,8 +1699,8 @@ export class StadiumRenderer {
     const bx = this.ballInterp.x;
     const bz = this.ballInterp.z;
 
-    let desiredPos = new THREE.Vector3();
-    let desiredLook = new THREE.Vector3();
+    const desiredPos = this._tmpPos;
+    const desiredLook = this._tmpLook;
 
     if (snapshot.mode === 'penalty' && snapshot.penalty) {
       const pen = snapshot.penalty;
