@@ -77,9 +77,16 @@ export class StadiumRenderer {
     this.camPosCurrent = new THREE.Vector3(0, 26, 39);
     this.shakeIntensity = 0;
 
-    // Shared procedural PBR normal maps (created once, reused cleanly across all players & pitch!)
+    // Shared procedural PBR normal maps + soft player floodlight contact shadow texture!
     this.clothNormalMap = this._createClothNormalMap();
     this.turfNormalMap = this._createTurfNormalMap();
+    this.playerShadowTex = this._createSoftShadowTexture();
+
+    // Pooled 3D Instanced Turf-Spray & Grass-Blade Particles (ZERO per-frame GC!)
+    this.turfParticles = [];
+    this.turfParticleMesh = null;
+    this._turfNextIdx = 0;
+    this._currentShadowSpan = 34;
 
     // Blender-authored sculpted 3D footballer GLB template
     this.playerTemplate = null;
@@ -150,6 +157,7 @@ export class StadiumRenderer {
     this._initLights();
     this._initBall();
     this._initCursors();
+    this._initTurfParticles();
 
     this._onResize = () => {
       const w = window.innerWidth;
@@ -190,6 +198,11 @@ export class StadiumRenderer {
     if (this.envRT) this.envRT.dispose();
     if (this.clothNormalMap) this.clothNormalMap.dispose();
     if (this.turfNormalMap) this.turfNormalMap.dispose();
+    if (this.playerShadowTex) this.playerShadowTex.dispose();
+    if (this.turfParticleMesh) {
+      this.turfParticleMesh.geometry.dispose();
+      this.turfParticleMesh.material.dispose();
+    }
     if (this.skyTex) this.skyTex.dispose();
     this.renderer.dispose();
   }
@@ -410,23 +423,24 @@ export class StadiumRenderer {
     this.hemiLight = new THREE.HemisphereLight(0xa8d4ff, 0x204723, 0.72);
     this.scene.add(this.hemiLight);
 
-    // Primary Broadcast Stadium Floodlight Key
-    this.sunLight = new THREE.DirectionalLight(0xfff8ee, 1.85);
-    this.sunLight.position.set(34, 62, 38);
+    // Primary Broadcast Stadium Floodlight Key (Dynamic Tight Moving Shadow Frustum -> 4.5x sharper shadows!)
+    this.sunLight = new THREE.DirectionalLight(0xfff8ee, 1.88);
+    this.sunLight.position.set(28, 52, 32);
     this.sunLight.castShadow = true;
     const shadowRes = this.isMobileGpu ? 1024 : 2048;
     this.sunLight.shadow.mapSize.width = shadowRes;
     this.sunLight.shadow.mapSize.height = shadowRes;
-    this.sunLight.shadow.camera.near = 12;
-    this.sunLight.shadow.camera.far = 200;
-    const d = 68;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 160;
+    const d = 34;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.normalBias = 0.022;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     // Opposing Cool Stadium Floodlight Fill (creates iconic double-lit broadcast look!)
     this.fillLight = new THREE.DirectionalLight(0xbadbff, 0.75);
@@ -721,6 +735,136 @@ export class StadiumRenderer {
     this.penaltyGkTarget.renderOrder = 19;
     this.penaltyGkTarget.visible = false;
     this.scene.add(this.penaltyGkTarget);
+  }
+
+  _createSoftShadowTexture() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+    g.addColorStop(0.0, 'rgba(0, 0, 0, 0.56)');
+    g.addColorStop(0.45, 'rgba(0, 0, 0, 0.28)');
+    g.addColorStop(0.80, 'rgba(0, 0, 0, 0.08)');
+    g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  }
+
+  _initTurfParticles() {
+    const count = this.isMobileGpu ? 90 : 160;
+    const geo = new THREE.BoxGeometry(0.075, 0.028, 0.045);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0 });
+    this.turfParticleMesh = new THREE.InstancedMesh(geo, mat, count);
+    this.turfParticleMesh.frustumCulled = false;
+    const dummy = this._tmpDummy;
+    dummy.position.set(0, -20, 0);
+    dummy.scale.set(0.0001, 0.0001, 0.0001);
+    dummy.updateMatrix();
+    const grassColors = [
+      new THREE.Color(0x2e7d32),
+      new THREE.Color(0x3b8c3e),
+      new THREE.Color(0x1f5924),
+      new THREE.Color(0x5d4b32), // authentic dark turf soil fleck
+    ];
+    for (let i = 0; i < count; i++) {
+      this.turfParticles.push({
+        active: false,
+        x: 0, y: -20, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        rx: 0, ry: 0, rz: 0,
+        life: 0, maxLife: 0.5,
+      });
+      this.turfParticleMesh.setMatrixAt(i, dummy.matrix);
+      this.turfParticleMesh.setColorAt(i, grassColors[i % grassColors.length]);
+    }
+    this.turfParticleMesh.instanceMatrix.needsUpdate = true;
+    if (this.turfParticleMesh.instanceColor) this.turfParticleMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.turfParticleMesh);
+  }
+
+  spawnTurfSpray(x, z, count = 10, intensity = 0.6) {
+    if (!this.turfParticleMesh || this.turfParticles.length === 0) return;
+    const n = Math.min(count, 24);
+    const total = this.turfParticles.length;
+    for (let i = 0; i < n; i++) {
+      const p = this.turfParticles[this._turfNextIdx];
+      this._turfNextIdx = (this._turfNextIdx + 1) % total;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (1.6 + Math.random() * 4.2) * (0.65 + intensity * 0.65);
+      p.active = true;
+      p.x = x + (Math.random() - 0.5) * 0.45;
+      p.y = 0.05 + Math.random() * 0.12;
+      p.z = z + (Math.random() - 0.5) * 0.45;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = (2.2 + Math.random() * 3.4) * (0.6 + intensity * 0.6);
+      p.vz = Math.sin(ang) * spd;
+      p.rx = Math.random() * 6;
+      p.ry = Math.random() * 6;
+      p.rz = Math.random() * 6;
+      p.life = 0;
+      p.maxLife = 0.35 + Math.random() * 0.32;
+    }
+  }
+
+  _updateTurfParticles(dt) {
+    if (!this.turfParticleMesh) return;
+    const dummy = this._tmpDummy;
+    let dirty = false;
+    for (let i = 0; i < this.turfParticles.length; i++) {
+      const p = this.turfParticles[i];
+      if (!p.active) continue;
+      dirty = true;
+      p.life += dt;
+      if (p.life >= p.maxLife || p.y < 0.01) {
+        p.active = false;
+        dummy.position.set(0, -20, 0);
+        dummy.scale.set(0.0001, 0.0001, 0.0001);
+        dummy.updateMatrix();
+        this.turfParticleMesh.setMatrixAt(i, dummy.matrix);
+        continue;
+      }
+      p.vy -= 14.5 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vx *= Math.exp(-2.8 * dt);
+      p.vz *= Math.exp(-2.8 * dt);
+      p.rx += 9 * dt;
+      p.ry += 11 * dt;
+      const fade = 1 - p.life / p.maxLife;
+      const s = 0.65 + fade * 0.75;
+      dummy.position.set(p.x, Math.max(0.02, p.y), p.z);
+      dummy.rotation.set(p.rx, p.ry, p.rz);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      this.turfParticleMesh.setMatrixAt(i, dummy.matrix);
+    }
+    if (dirty) this.turfParticleMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  _updateDynamicShadows(snapshot) {
+    if (!this.sunLight) return;
+    const isPen = snapshot.mode === 'penalty';
+    const wantSpan = isPen ? 18 : 34;
+    if (wantSpan !== this._currentShadowSpan) {
+      this._currentShadowSpan = wantSpan;
+      this.sunLight.shadow.camera.left = -wantSpan;
+      this.sunLight.shadow.camera.right = wantSpan;
+      this.sunLight.shadow.camera.top = wantSpan;
+      this.sunLight.shadow.camera.bottom = -wantSpan;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+    // Snap shadow target to texel grid to prevent shimmering while keeping 4.5x sharper FIFA broadcast shadows!
+    const rawX = isPen && snapshot.penalty ? (snapshot.penalty.spotX + snapshot.penalty.goalX) * 0.5 : this.ballInterp.x;
+    const rawZ = isPen ? 0 : this.ballInterp.z;
+    const texelStep = (wantSpan * 2) / (this.isMobileGpu ? 1024 : 2048) * 4;
+    const cx = Math.round(rawX / texelStep) * texelStep;
+    const cz = Math.round(rawZ / texelStep) * texelStep;
+    this.sunLight.target.position.set(cx, 0, cz);
+    this.sunLight.position.set(cx + 26, 52, cz + 30);
+    this.sunLight.target.updateMatrixWorld();
   }
 
   // ===========================================================================
@@ -1110,10 +1254,11 @@ export class StadiumRenderer {
     if (!this.jumbotronCtx || !snapshot) return;
     const t0 = snapshot.teams[0];
     const t1 = snapshot.teams[1];
+    // FIX: snapshot.clock is already formatted (e.g. "00:06" or "RD 1/5") — never divide string by 60!
     const clockStr =
       snapshot.mode === 'penalty'
-        ? `PEN RD ${snapshot.penalty?.round || 1}`
-        : `${Math.floor(snapshot.clock / 60)}:${String(Math.floor(snapshot.clock % 60)).padStart(2, '0')}`;
+        ? (snapshot.penalty?.suddenDeath ? `SD ${snapshot.penalty.round}` : `PEN RD ${snapshot.penalty?.round || 1}`)
+        : String(snapshot.clock || '00:00');
     const isGoal = snapshot.phase === 'GOAL' || this.ledGoalTimer > 0;
     const key = `${t0.shortName}|${t1.shortName}|${snapshot.score[0]}-${snapshot.score[1]}|${clockStr}|${isGoal ? 'G' : 'N'}`;
     if (key === this.lastJumbotronKey) return;
@@ -1351,19 +1496,53 @@ export class StadiumRenderer {
       this.stadiumGroup.add(goalGroup);
     }
 
-    // 3. CORNER FLAGS
+    // 3. CORNER FLAGS (Subdivided rippling cloth geometry!)
     const poleMat = this._track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 }));
     const flagMat = this._track(new THREE.MeshStandardMaterial({ color: 0xfacc15, side: THREE.DoubleSide, roughness: 0.6 }));
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const pole = new THREE.Mesh(this._track(new THREE.CylinderGeometry(0.032, 0.032, 1.62, 8)), poleMat);
         pole.position.set(sx * halfLen, 0.81, sz * halfWid);
+        pole.castShadow = true;
         this.stadiumGroup.add(pole);
 
-        const flag = new THREE.Mesh(this._track(new THREE.PlaneGeometry(0.62, 0.40)), flagMat);
-        flag.position.set(sx * halfLen + 0.31, 1.40, sz * halfWid);
+        const flagGeo = this._track(new THREE.PlaneGeometry(0.62, 0.40, 6, 2));
+        flagGeo.translate(0.31, 0, 0);
+        const flag = new THREE.Mesh(flagGeo, flagMat);
+        flag.position.set(sx * halfLen, 1.40, sz * halfWid);
+        flag.userData = { basePos: Float32Array.from(flagGeo.attributes.position.array) };
         this.cornerFlags.push(flag);
         this.stadiumGroup.add(flag);
+      }
+    }
+
+    // 3B. PITCHSIDE TV BROADCAST CAMERA RIGS & PHOTOGRAPHERS BEHIND BOTH GOALS!
+    const camBodyMat = this._track(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.35, metalness: 0.65 }));
+    const camLensMat = this._track(new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.85 }));
+    const vestMat = this._track(new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.72 }));
+    for (const sx of [-1, 1]) {
+      for (const zOff of [-9.5, 9.5]) {
+        const cg = new THREE.Group();
+        cg.position.set(sx * (halfLen + 3.2), 0, zOff);
+        cg.rotation.y = sx > 0 ? -Math.PI / 2 : Math.PI / 2;
+        const tripod = new THREE.Mesh(this._track(new THREE.CylinderGeometry(0.05, 0.34, 1.25, 6)), camBodyMat);
+        tripod.position.y = 0.62;
+        cg.add(tripod);
+        const camHead = new THREE.Mesh(this._track(new THREE.BoxGeometry(0.42, 0.32, 0.68)), camBodyMat);
+        camHead.position.set(0, 1.38, 0.06);
+        cg.add(camHead);
+        const lens = new THREE.Mesh(this._track(new THREE.CylinderGeometry(0.11, 0.13, 0.34, 10)), camLensMat);
+        lens.rotation.x = Math.PI / 2;
+        lens.position.set(0, 1.38, 0.48);
+        cg.add(lens);
+        // Seated pitchside cameraman / photographer silhouette in high-vis broadcast bib
+        const opBody = new THREE.Mesh(this._track(new THREE.CapsuleGeometry(0.19, 0.44, 4, 8)), vestMat);
+        opBody.position.set(0, 0.82, -0.52);
+        cg.add(opBody);
+        const opHead = new THREE.Mesh(this._track(new THREE.SphereGeometry(0.13, 8, 8)), camBodyMat);
+        opHead.position.set(0, 1.32, -0.48);
+        cg.add(opHead);
+        this.stadiumGroup.add(cg);
       }
     }
 
@@ -1665,6 +1844,34 @@ export class StadiumRenderer {
         const lamps = new THREE.Mesh(this._track(new THREE.PlaneGeometry(6.2, 3.2)), lampMat);
         lamps.position.z = 0.48;
         bankGroup.add(lamps);
+
+        // Luminous volumetric floodlight starburst lens-flare halo!
+        const flareC = document.createElement('canvas');
+        flareC.width = 128;
+        flareC.height = 128;
+        const fctx = flareC.getContext('2d');
+        const fg = fctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+        fg.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
+        fg.addColorStop(0.25, 'rgba(210, 235, 255, 0.42)');
+        fg.addColorStop(0.65, 'rgba(150, 200, 255, 0.10)');
+        fg.addColorStop(1.0, 'rgba(150, 200, 255, 0.0)');
+        fctx.fillStyle = fg;
+        fctx.fillRect(0, 0, 128, 128);
+        const flareTex = this._track(new THREE.CanvasTexture(flareC));
+        const flareMat = this._track(
+          new THREE.MeshBasicMaterial({
+            map: flareTex,
+            transparent: true,
+            opacity: 0.72,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        const flare = new THREE.Mesh(this._track(new THREE.PlaneGeometry(16, 16)), flareMat);
+        flare.position.z = 0.7;
+        flare.visible = this.stadiumTime !== 'day';
+        this.floodlightBeams.push(flare);
+        bankGroup.add(flare);
 
         // Soft volumetric night floodlight cone descending gently toward pitch!
         const beamLen = 46;
@@ -2053,13 +2260,18 @@ export class StadiumRenderer {
       joints.Pelvis = body;
     }
 
-    // Soft grounded ambient occlusion shadow under boots
-    const shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.46, 18),
-      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.24, depthWrite: false })
-    );
+    // Soft radial stadium floodlight contact shadow under boots (replaces flat solid circle!)
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: this.playerShadowTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const shadowGeo = new THREE.PlaneGeometry(1.18, 1.18);
+    disposables.push(shadowGeo, shadowMat);
+    const shadow = new THREE.Mesh(shadowGeo, shadowMat);
     shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.015;
+    shadow.position.y = 0.016;
     root.add(shadow);
 
     this.scene.add(root);
@@ -2078,341 +2290,348 @@ export class StadiumRenderer {
       isBlenderRig,
       basePelvisY: joints.Pelvis ? joints.Pelvis.position.y : 0.96,
       nameplateEl,
-      interp: { x: p.x, z: p.z, facing: p.facing },
+      interp: { x: p.x, z: p.z, facing: p.facing, turnBank: 0 },
     };
   }
 
-  _animateBlenderRig(entry, p, nowSec) {
+  _animateBlenderRig(entry, p, nowSec, dt = 1 / 60) {
     const j = entry.joints;
     if (!entry.isBlenderRig || !j.Pelvis) return;
 
     const st = PLAY_STYLES[p.style] || PLAY_STYLES.power_athlete;
 
-    // Reset baseline joint transforms cleanly each frame
-    j.Pelvis.position.set(0, entry.basePelvisY, 0);
-    j.Pelvis.rotation.set(0, 0, 0);
-    if (j.Spine) j.Spine.rotation.set(0, 0, 0);
-    if (j.Chest) j.Chest.rotation.set(0, 0, 0);
-    if (j.Neck) j.Neck.rotation.set(0, 0, 0);
-    if (j.Head) j.Head.rotation.set(0, 0, 0);
+    // Target pose accumulator (blended smoothly onto live skeleton -> EA FC HyperMotion fluidity!)
+    const pose = {
+      pelvisY: entry.basePelvisY,
+      Pelvis: [0, 0, 0],
+      Spine: [0, 0, 0],
+      Chest: [0, 0, 0],
+      Neck: [0, 0, 0],
+      Head: [0, 0, 0],
+      Shoulder_L: [0, 0, 0],
+      Elbow_L: [0, 0, 0],
+      Shoulder_R: [0, 0, 0],
+      Elbow_R: [0, 0, 0],
+      Hip_L: [0, 0, 0],
+      Knee_L: [0, 0, 0],
+      Ankle_L: [0, 0, 0],
+      Hip_R: [0, 0, 0],
+      Knee_R: [0, 0, 0],
+      Ankle_R: [0, 0, 0],
+    };
 
-    for (const s of ['L', 'R']) {
-      if (j[`Shoulder_${s}`]) j[`Shoulder_${s}`].rotation.set(0, 0, 0);
-      if (j[`Elbow_${s}`]) j[`Elbow_${s}`].rotation.set(0, 0, 0);
-      if (j[`Hip_${s}`]) j[`Hip_${s}`].rotation.set(0, 0, 0);
-      if (j[`Knee_${s}`]) j[`Knee_${s}`].rotation.set(0, 0, 0);
-      if (j[`Ankle_${s}`]) j[`Ankle_${s}`].rotation.set(0, 0, 0);
-    }
+    // Fast snappy blend during kicks/dives/slides; silky natural blend during runs/idle/celebrations!
+    let blendSpeed = 17;
 
-    // === 1. REALISTIC BIOMECHANICAL RUNNING & SPRINTING (INDIVIDUAL PLAY STYLES!) ===
     if (p.anim === 'jog' || p.anim === 'sprint') {
       const isSprint = p.anim === 'sprint';
       const phase = p.animT * (isSprint ? 1.18 : 1.05) * st.strideFreq;
       const legAmp = isSprint ? 0.96 : 0.56;
-
       const sinP = Math.sin(phase);
       const cosP = Math.cos(phase);
 
-      j.Pelvis.position.y = entry.basePelvisY + Math.abs(cosP) * (isSprint ? 0.095 : 0.048) - (p.style === 'low_gravity' ? 0.04 : 0);
-      j.Pelvis.rotation.z = sinP * (p.style === 'flair_maestro' ? 0.11 : 0.055);
-      j.Pelvis.rotation.y = sinP * 0.14;
+      // Dynamic athletic turn banking (leaning inward during sharp cuts & weaving dribbles!)
+      const bank = entry.interp.turnBank || 0;
+      pose.pelvisY = entry.basePelvisY + Math.abs(cosP) * (isSprint ? 0.095 : 0.048) - (p.style === 'low_gravity' ? 0.04 : 0);
+      pose.Pelvis = [0, sinP * 0.14, sinP * (p.style === 'flair_maestro' ? 0.11 : 0.055) + bank * 0.75];
 
       const lean = st.torsoLean + (isSprint ? 0.14 : 0.04);
-      if (j.Spine) {
-        j.Spine.rotation.x = lean * 0.55;
-        j.Spine.rotation.y = -sinP * 0.18;
-      }
-      if (j.Chest) {
-        j.Chest.rotation.x = lean * 0.45;
-        j.Chest.rotation.y = -sinP * 0.14;
-        if (p.style === 'flair_maestro') {
-          j.Chest.rotation.z = -sinP * 0.08;
-        }
-      }
-      if (j.Head) {
-        j.Head.rotation.x = -lean * 0.65;
-        if (p.style === 'deep_playmaker') {
-          j.Head.rotation.y = Math.sin(nowSec * 2.4 + p.id) * 0.24;
-        }
-      }
+      pose.Spine = [lean * 0.55, -sinP * 0.18, bank * 0.45];
+      pose.Chest = [lean * 0.45, -sinP * 0.14, p.style === 'flair_maestro' ? -sinP * 0.08 : 0];
+      pose.Head = [-lean * 0.65, p.style === 'deep_playmaker' ? Math.sin(nowSec * 2.4 + p.id) * 0.24 : 0, 0];
 
-      const leftHipX = sinP * legAmp;
-      const rightHipX = -sinP * legAmp;
       const leftKneeBend = Math.max(0.12, Math.sin(phase - 1.15) * (isSprint ? 1.25 : 0.78) + (isSprint ? 0.35 : 0.18));
       const rightKneeBend = Math.max(0.12, Math.sin(phase + Math.PI - 1.15) * (isSprint ? 1.25 : 0.78) + (isSprint ? 0.35 : 0.18));
-
-      j.Hip_L.rotation.x = leftHipX;
-      j.Knee_L.rotation.x = leftKneeBend;
-      j.Ankle_L.rotation.x = -leftKneeBend * 0.32;
-
-      j.Hip_R.rotation.x = rightHipX;
-      j.Knee_R.rotation.x = rightKneeBend;
-      j.Ankle_R.rotation.x = -rightKneeBend * 0.32;
+      pose.Hip_L = [sinP * legAmp, 0, 0];
+      pose.Knee_L = [leftKneeBend, 0, 0];
+      pose.Ankle_L = [-leftKneeBend * 0.32, 0, 0];
+      pose.Hip_R = [-sinP * legAmp, 0, 0];
+      pose.Knee_R = [rightKneeBend, 0, 0];
+      pose.Ankle_R = [-rightKneeBend * 0.32, 0, 0];
 
       const armSpread = p.style === 'low_gravity' ? 0.30 : p.style === 'flair_maestro' ? 0.24 : 0.12;
       const armSwing = isSprint ? 0.85 : 0.52;
-      j.Shoulder_L.rotation.set(-sinP * armSwing, 0, armSpread);
-      j.Elbow_L.rotation.x = -(isSprint ? 1.25 : 0.82) - Math.max(0, -sinP) * 0.35;
-
-      j.Shoulder_R.rotation.set(sinP * armSwing, 0, -armSpread);
-      j.Elbow_R.rotation.x = -(isSprint ? 1.25 : 0.82) - Math.max(0, sinP) * 0.35;
-      return;
-    }
-
-    // === 2. REALISTIC ATHLETIC KICKING BIOMECHANICS ===
-    if (p.anim === 'kick') {
+      pose.Shoulder_L = [-sinP * armSwing, 0, armSpread];
+      pose.Elbow_L = [-(isSprint ? 1.25 : 0.82) - Math.max(0, -sinP) * 0.35, 0, 0];
+      pose.Shoulder_R = [sinP * armSwing, 0, -armSpread];
+      pose.Elbow_R = [-(isSprint ? 1.25 : 0.82) - Math.max(0, sinP) * 0.35, 0, 0];
+    } else if (p.anim === 'kick') {
+      blendSpeed = 28;
       const isPower = p.style === 'power_athlete';
-      j.Pelvis.position.y = entry.basePelvisY - 0.04;
-      j.Pelvis.rotation.y = 0.28;
-      if (j.Spine) {
-        j.Spine.rotation.x = -0.14;
-        j.Spine.rotation.y = -0.34;
-        j.Spine.rotation.z = 0.16;
-      }
-      j.Hip_L.rotation.x = 0.25;
-      j.Knee_L.rotation.x = 0.26;
-      j.Hip_R.rotation.x = isPower ? -1.38 : -1.12;
-      j.Knee_R.rotation.x = isPower ? 0.22 : 0.42;
-      j.Ankle_R.rotation.x = 0.48;
-
-      j.Shoulder_L.rotation.set(-0.65, 0, 0.78);
-      j.Elbow_L.rotation.x = -0.65;
-      j.Shoulder_R.rotation.set(0.75, 0, -0.32);
-      j.Elbow_R.rotation.x = -0.85;
-      return;
-    }
-
-    // === 3. SLIDE TACKLE ===
-    if (p.anim === 'slide') {
-      j.Pelvis.position.y = 0.34;
-      j.Pelvis.rotation.x = -1.18;
-      j.Pelvis.rotation.z = 0.22;
-      if (j.Spine) j.Spine.rotation.x = 0.35;
-      if (j.Head) j.Head.rotation.x = 0.55;
-      j.Hip_R.rotation.x = -0.35;
-      j.Knee_R.rotation.x = 0.08;
-      j.Hip_L.rotation.x = 0.42;
-      j.Knee_L.rotation.x = 1.45;
-      j.Shoulder_L.rotation.set(0.3, 0, 0.78);
-      j.Elbow_L.rotation.x = -0.5;
-      j.Shoulder_R.rotation.set(-0.4, 0, -0.70);
-      j.Elbow_R.rotation.x = -0.5;
-      return;
-    }
-
-    // === 4. STANDING TACKLE LUNGE ===
-    if (p.anim === 'tackle') {
-      j.Pelvis.position.y = entry.basePelvisY - 0.16;
-      if (j.Spine) j.Spine.rotation.x = 0.38;
-      j.Hip_R.rotation.x = -0.95;
-      j.Knee_R.rotation.x = 0.18;
-      j.Hip_L.rotation.x = 0.52;
-      j.Knee_L.rotation.x = 0.55;
-      j.Shoulder_L.rotation.set(-0.4, 0, 0.48);
-      j.Shoulder_R.rotation.set(0.5, 0, -0.48);
-      j.Elbow_L.rotation.x = -0.7;
-      j.Elbow_R.rotation.x = -0.7;
-      return;
-    }
-
-    // === 5. GOALKEEPER FULL-STRETCH ATHLETIC DIVE ===
-    if (p.anim === 'dive') {
+      pose.pelvisY = entry.basePelvisY - 0.04;
+      pose.Pelvis = [0, 0.28, 0];
+      pose.Spine = [-0.14, -0.34, 0.16];
+      pose.Hip_L = [0.25, 0, 0];
+      pose.Knee_L = [0.26, 0, 0];
+      pose.Hip_R = [isPower ? -1.38 : -1.12, 0, 0];
+      pose.Knee_R = [isPower ? 0.22 : 0.42, 0, 0];
+      pose.Ankle_R = [0.48, 0, 0];
+      pose.Shoulder_L = [-0.65, 0, 0.78];
+      pose.Elbow_L = [-0.65, 0, 0];
+      pose.Shoulder_R = [0.75, 0, -0.32];
+      pose.Elbow_R = [-0.85, 0, 0];
+    } else if (p.anim === 'slide') {
+      blendSpeed = 24;
+      pose.pelvisY = 0.34;
+      pose.Pelvis = [-1.18, 0, 0.22];
+      pose.Spine = [0.35, 0, 0];
+      pose.Head = [0.55, 0, 0];
+      pose.Hip_R = [-0.35, 0, 0];
+      pose.Knee_R = [0.08, 0, 0];
+      pose.Hip_L = [0.42, 0, 0];
+      pose.Knee_L = [1.45, 0, 0];
+      pose.Shoulder_L = [0.3, 0, 0.78];
+      pose.Elbow_L = [-0.5, 0, 0];
+      pose.Shoulder_R = [-0.4, 0, -0.70];
+      pose.Elbow_R = [-0.5, 0, 0];
+    } else if (p.anim === 'tackle') {
+      blendSpeed = 26;
+      pose.pelvisY = entry.basePelvisY - 0.16;
+      pose.Spine = [0.38, 0, 0];
+      pose.Hip_R = [-0.95, 0, 0];
+      pose.Knee_R = [0.18, 0, 0];
+      pose.Hip_L = [0.52, 0, 0];
+      pose.Knee_L = [0.55, 0, 0];
+      pose.Shoulder_L = [-0.4, 0, 0.48];
+      pose.Shoulder_R = [0.5, 0, -0.48];
+      pose.Elbow_L = [-0.7, 0, 0];
+      pose.Elbow_R = [-0.7, 0, 0];
+    } else if (p.anim === 'dive') {
+      blendSpeed = 24;
       const dirSign = p.diveZ >= 0 ? 1 : -1;
       const facingFlip = Math.cos(entry.interp.facing) < 0 ? -1 : 1;
       const tilt = dirSign * facingFlip;
-      j.Pelvis.position.y = 0.42 + p.diveY * 0.72;
-      j.Pelvis.rotation.z = tilt * 1.38;
-      if (j.Spine) j.Spine.rotation.z = tilt * 0.16;
-      if (j.Chest) j.Chest.rotation.x = -0.14;
-      j.Shoulder_L.rotation.set(-2.95, 0, 0.14);
-      j.Shoulder_R.rotation.set(-2.95, 0, -0.14);
-      j.Elbow_L.rotation.x = -0.12;
-      j.Elbow_R.rotation.x = -0.12;
-      j.Hip_L.rotation.x = 0.22;
-      j.Knee_L.rotation.x = tilt > 0 ? 0.85 : 0.18;
-      j.Hip_R.rotation.x = -0.14;
-      j.Knee_R.rotation.x = tilt < 0 ? 0.85 : 0.18;
-      return;
-    }
-
-    // === 6. SEVEN ICONIC INDIVIDUAL LEGEND CELEBRATIONS! ===
-    if (p.anim === 'celebrate') {
+      pose.pelvisY = 0.42 + p.diveY * 0.72;
+      pose.Pelvis = [0, 0, tilt * 1.38];
+      pose.Spine = [0, 0, tilt * 0.16];
+      pose.Chest = [-0.14, 0, 0];
+      pose.Shoulder_L = [-2.95, 0, 0.14];
+      pose.Shoulder_R = [-2.95, 0, -0.14];
+      pose.Elbow_L = [-0.12, 0, 0];
+      pose.Elbow_R = [-0.12, 0, 0];
+      pose.Hip_L = [0.22, 0, 0];
+      pose.Knee_L = [tilt > 0 ? 0.85 : 0.18, 0, 0];
+      pose.Hip_R = [-0.14, 0, 0];
+      pose.Knee_R = [tilt < 0 ? 0.85 : 0.18, 0, 0];
+    } else if (p.anim === 'celebrate_mate') {
+      // Teammates jogging & pumping fists toward the goal scorer!
+      const sp = p.animT * 9.5 + p.id;
+      const pump = Math.sin(p.animT * 9.0 + p.id);
+      pose.pelvisY = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.06;
+      pose.Spine = [-0.08, 0, 0];
+      pose.Hip_L = [Math.sin(sp) * 0.55, 0, 0];
+      pose.Hip_R = [-Math.sin(sp) * 0.55, 0, 0];
+      pose.Knee_L = [Math.max(0.15, Math.sin(sp - 1.0) * 0.7 + 0.2), 0, 0];
+      pose.Knee_R = [Math.max(0.15, Math.sin(sp + 2.1) * 0.7 + 0.2), 0, 0];
+      pose.Shoulder_L = [-2.25 + pump * 0.45, 0, 0.35];
+      pose.Elbow_L = [-0.65, 0, 0];
+      pose.Shoulder_R = [-2.25 - pump * 0.45, 0, -0.35];
+      pose.Elbow_R = [-0.65, 0, 0];
+    } else if (p.anim === 'dejected') {
+      // Conceding opponents drop head & rest hands on hips in authentic dismay!
+      const breath = Math.sin(nowSec * 2.2 + p.id);
+      pose.pelvisY = entry.basePelvisY - 0.05 + breath * 0.01;
+      pose.Spine = [0.24, 0, 0];
+      pose.Head = [0.42, 0, 0];
+      pose.Hip_L = [-0.12, 0, 0.08];
+      pose.Knee_L = [0.22, 0, 0];
+      pose.Hip_R = [-0.12, 0, -0.08];
+      pose.Knee_R = [0.22, 0, 0];
+      pose.Shoulder_L = [0.15, 0, 0.52];
+      pose.Elbow_L = [-1.15, 0, -0.65];
+      pose.Shoulder_R = [0.15, 0, -0.52];
+      pose.Elbow_R = [-1.15, 0, 0.65];
+    } else if (p.anim === 'celebrate') {
+      blendSpeed = 16;
       const t = p.animT;
       const celeb = p.celeb || 'knee_slide';
 
       if (celeb === 'siuuu') {
         if (t < 0.65) {
           const sp = t * 14;
-          j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.1;
-          j.Hip_L.rotation.x = Math.sin(sp) * 0.9;
-          j.Hip_R.rotation.x = -Math.sin(sp) * 0.9;
-          j.Knee_L.rotation.x = Math.max(0.2, Math.sin(sp - 1.1) * 1.1 + 0.3);
-          j.Knee_R.rotation.x = Math.max(0.2, Math.sin(sp + 2.0) * 1.1 + 0.3);
-          j.Shoulder_L.rotation.set(-Math.sin(sp) * 0.8, 0, 0.2);
-          j.Shoulder_R.rotation.set(Math.sin(sp) * 0.8, 0, -0.2);
-          j.Elbow_L.rotation.x = -1.2;
-          j.Elbow_R.rotation.x = -1.2;
+          pose.pelvisY = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.1;
+          pose.Hip_L = [Math.sin(sp) * 0.9, 0, 0];
+          pose.Hip_R = [-Math.sin(sp) * 0.9, 0, 0];
+          pose.Knee_L = [Math.max(0.2, Math.sin(sp - 1.1) * 1.1 + 0.3), 0, 0];
+          pose.Knee_R = [Math.max(0.2, Math.sin(sp + 2.0) * 1.1 + 0.3), 0, 0];
+          pose.Shoulder_L = [-Math.sin(sp) * 0.8, 0, 0.2];
+          pose.Shoulder_R = [Math.sin(sp) * 0.8, 0, -0.2];
+          pose.Elbow_L = [-1.2, 0, 0];
+          pose.Elbow_R = [-1.2, 0, 0];
         } else if (t < 1.25) {
           const u = (t - 0.65) / 0.60;
-          const jumpY = Math.sin(u * Math.PI) * 0.92;
-          j.Pelvis.position.y = entry.basePelvisY + jumpY;
-          j.Pelvis.rotation.y = u * Math.PI;
-          j.Shoulder_L.rotation.set(-1.9 * (1 - u * 0.6), 0, 0.55);
-          j.Shoulder_R.rotation.set(-1.9 * (1 - u * 0.6), 0, -0.55);
-          j.Elbow_L.rotation.x = -0.8;
-          j.Elbow_R.rotation.x = -0.8;
-          j.Knee_L.rotation.x = 0.65 * Math.sin(u * Math.PI);
-          j.Knee_R.rotation.x = 0.65 * Math.sin(u * Math.PI);
+          pose.pelvisY = entry.basePelvisY + Math.sin(u * Math.PI) * 0.92;
+          pose.Pelvis = [0, u * Math.PI, 0];
+          pose.Shoulder_L = [-1.9 * (1 - u * 0.6), 0, 0.55];
+          pose.Shoulder_R = [-1.9 * (1 - u * 0.6), 0, -0.55];
+          pose.Elbow_L = [-0.8, 0, 0];
+          pose.Elbow_R = [-0.8, 0, 0];
+          pose.Knee_L = [0.65 * Math.sin(u * Math.PI), 0, 0];
+          pose.Knee_R = [0.65 * Math.sin(u * Math.PI), 0, 0];
         } else {
           const slam = Math.min(1, (t - 1.25) * 6);
-          j.Pelvis.position.y = entry.basePelvisY - 0.10 * slam;
-          j.Pelvis.rotation.y = Math.PI;
-          if (j.Spine) j.Spine.rotation.x = -0.18 * slam;
-          if (j.Head) j.Head.rotation.x = -0.25 * slam;
-          j.Hip_L.rotation.set(-0.18, 0, 0.32 * slam);
-          j.Hip_R.rotation.set(-0.18, 0, -0.32 * slam);
-          j.Knee_L.rotation.x = 0.32 * slam;
-          j.Knee_R.rotation.x = 0.32 * slam;
-          j.Shoulder_L.rotation.set(0.45 * slam, 0, 0.62 * slam);
-          j.Shoulder_R.rotation.set(0.45 * slam, 0, -0.62 * slam);
-          j.Elbow_L.rotation.x = -0.18;
-          j.Elbow_R.rotation.x = -0.18;
+          pose.pelvisY = entry.basePelvisY - 0.10 * slam;
+          pose.Pelvis = [0, Math.PI, 0];
+          pose.Spine = [-0.18 * slam, 0, 0];
+          pose.Head = [-0.25 * slam, 0, 0];
+          pose.Hip_L = [-0.18, 0, 0.32 * slam];
+          pose.Hip_R = [-0.18, 0, -0.32 * slam];
+          pose.Knee_L = [0.32 * slam, 0, 0];
+          pose.Knee_R = [0.32 * slam, 0, 0];
+          pose.Shoulder_L = [0.45 * slam, 0, 0.62 * slam];
+          pose.Shoulder_R = [0.45 * slam, 0, -0.62 * slam];
+          pose.Elbow_L = [-0.18, 0, 0];
+          pose.Elbow_R = [-0.18, 0, 0];
         }
-        return;
-      }
-
-      if (celeb === 'sky_point') {
+      } else if (celeb === 'sky_point') {
         const sp = t * 7.5;
-        j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.05;
-        if (j.Spine) j.Spine.rotation.x = -0.10;
-        if (j.Head) j.Head.rotation.x = -0.42;
-        j.Hip_L.rotation.x = Math.sin(sp) * 0.48;
-        j.Hip_R.rotation.x = -Math.sin(sp) * 0.48;
-        j.Knee_L.rotation.x = Math.max(0.12, Math.sin(sp - 1.0) * 0.65 + 0.2);
-        j.Knee_R.rotation.x = Math.max(0.12, Math.sin(sp + 2.1) * 0.65 + 0.2);
-        j.Shoulder_L.rotation.set(-2.75, 0, 0.22);
-        j.Shoulder_R.rotation.set(-2.75, 0, -0.22);
-        j.Elbow_L.rotation.x = -0.15;
-        j.Elbow_R.rotation.x = -0.15;
-        return;
-      }
-
-      if (celeb === 'arms_crossed') {
+        pose.pelvisY = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.05;
+        pose.Spine = [-0.10, 0, 0];
+        pose.Head = [-0.42, 0, 0];
+        pose.Hip_L = [Math.sin(sp) * 0.48, 0, 0];
+        pose.Hip_R = [-Math.sin(sp) * 0.48, 0, 0];
+        pose.Knee_L = [Math.max(0.12, Math.sin(sp - 1.0) * 0.65 + 0.2), 0, 0];
+        pose.Knee_R = [Math.max(0.12, Math.sin(sp + 2.1) * 0.65 + 0.2), 0, 0];
+        pose.Shoulder_L = [-2.75, 0, 0.22];
+        pose.Shoulder_R = [-2.75, 0, -0.22];
+        pose.Elbow_L = [-0.15, 0, 0];
+        pose.Elbow_R = [-0.15, 0, 0];
+      } else if (celeb === 'arms_crossed') {
         if (t < 0.60) {
           const sp = t * 13;
-          j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
-          j.Hip_L.rotation.x = Math.sin(sp) * 0.78;
-          j.Hip_R.rotation.x = -Math.sin(sp) * 0.78;
-          j.Knee_L.rotation.x = 0.55;
-          j.Knee_R.rotation.x = 0.55;
+          pose.pelvisY = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
+          pose.Hip_L = [Math.sin(sp) * 0.78, 0, 0];
+          pose.Hip_R = [-Math.sin(sp) * 0.78, 0, 0];
+          pose.Knee_L = [0.55, 0, 0];
+          pose.Knee_R = [0.55, 0, 0];
         } else {
-          if (j.Spine) j.Spine.rotation.x = -0.14;
-          if (j.Head) j.Head.rotation.x = Math.sin((t - 0.6) * 5.5) * 0.14;
-          j.Hip_L.rotation.set(0, 0, 0.10);
-          j.Hip_R.rotation.set(0, 0, -0.10);
-          j.Shoulder_L.rotation.set(-0.75, 0.65, -0.45);
-          j.Elbow_L.rotation.set(-1.35, 0, -0.65);
-          j.Shoulder_R.rotation.set(-0.75, -0.65, 0.45);
-          j.Elbow_R.rotation.set(-1.35, 0, 0.65);
+          pose.Spine = [-0.14, 0, 0];
+          pose.Head = [Math.sin((t - 0.6) * 5.5) * 0.14, 0, 0];
+          pose.Hip_L = [0, 0, 0.10];
+          pose.Hip_R = [0, 0, -0.10];
+          pose.Shoulder_L = [-0.75, 0.65, -0.45];
+          pose.Elbow_L = [-1.35, 0, -0.65];
+          pose.Shoulder_R = [-0.75, -0.65, 0.45];
+          pose.Elbow_R = [-1.35, 0, 0.65];
         }
-        return;
-      }
-
-      if (celeb === 'samba') {
+      } else if (celeb === 'samba') {
         const beat = t * 9.2;
         const sway = Math.sin(beat);
-        j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(beat)) * 0.10 - 0.05;
-        j.Pelvis.rotation.z = sway * 0.18;
-        j.Pelvis.rotation.y = sway * 0.25;
-        if (j.Spine) j.Spine.rotation.z = -sway * 0.16;
-        if (j.Chest) j.Chest.rotation.y = -sway * 0.22;
-        j.Hip_L.rotation.x = Math.max(0, sway) * -0.45;
-        j.Knee_L.rotation.x = 0.25 + Math.max(0, sway) * 0.65;
-        j.Hip_R.rotation.x = Math.max(0, -sway) * -0.45;
-        j.Knee_R.rotation.x = 0.25 + Math.max(0, -sway) * 0.65;
-        j.Shoulder_L.rotation.set(-1.2 + sway * 0.45, 0, 0.95 + sway * 0.35);
-        j.Elbow_L.rotation.x = -0.95 + Math.cos(beat) * 0.45;
-        j.Shoulder_R.rotation.set(-1.2 - sway * 0.45, 0, -0.95 + sway * 0.35);
-        j.Elbow_R.rotation.x = -0.95 - Math.cos(beat) * 0.45;
-        return;
-      }
-
-      if (celeb === 'knee_slide') {
+        pose.pelvisY = entry.basePelvisY + Math.abs(Math.cos(beat)) * 0.10 - 0.05;
+        pose.Pelvis = [0, sway * 0.25, sway * 0.18];
+        pose.Spine = [0, 0, -sway * 0.16];
+        pose.Chest = [0, -sway * 0.22, 0];
+        pose.Hip_L = [Math.max(0, sway) * -0.45, 0, 0];
+        pose.Knee_L = [0.25 + Math.max(0, sway) * 0.65, 0, 0];
+        pose.Hip_R = [Math.max(0, -sway) * -0.45, 0, 0];
+        pose.Knee_R = [0.25 + Math.max(0, -sway) * 0.65, 0, 0];
+        pose.Shoulder_L = [-1.2 + sway * 0.45, 0, 0.95 + sway * 0.35];
+        pose.Elbow_L = [-0.95 + Math.cos(beat) * 0.45, 0, 0];
+        pose.Shoulder_R = [-1.2 - sway * 0.45, 0, -0.95 + sway * 0.35];
+        pose.Elbow_R = [-0.95 - Math.cos(beat) * 0.45, 0, 0];
+      } else if (celeb === 'knee_slide') {
         if (t < 0.50) {
           const sp = t * 14;
-          j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
-          j.Hip_L.rotation.x = Math.sin(sp) * 0.85;
-          j.Hip_R.rotation.x = -Math.sin(sp) * 0.85;
+          pose.pelvisY = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
+          pose.Hip_L = [Math.sin(sp) * 0.85, 0, 0];
+          pose.Hip_R = [-Math.sin(sp) * 0.85, 0, 0];
         } else {
-          j.Pelvis.position.y = 0.47;
-          j.Pelvis.rotation.x = -0.22;
-          if (j.Spine) j.Spine.rotation.x = -0.18;
-          if (j.Head) j.Head.rotation.x = -0.28;
-          j.Hip_L.rotation.set(-0.35, 0, 0.14);
-          j.Knee_L.rotation.x = 1.92;
-          j.Hip_R.rotation.set(-0.35, 0, -0.14);
-          j.Knee_R.rotation.x = 1.92;
-          j.Shoulder_L.rotation.set(-0.35, 0, 1.38);
-          j.Elbow_L.rotation.x = -0.42;
-          j.Shoulder_R.rotation.set(-0.35, 0, -1.38);
-          j.Elbow_R.rotation.x = -0.42;
+          pose.pelvisY = 0.47;
+          pose.Pelvis = [-0.22, 0, 0];
+          pose.Spine = [-0.18, 0, 0];
+          pose.Head = [-0.28, 0, 0];
+          pose.Hip_L = [-0.35, 0, 0.14];
+          pose.Knee_L = [1.92, 0, 0];
+          pose.Hip_R = [-0.35, 0, -0.14];
+          pose.Knee_R = [1.92, 0, 0];
+          pose.Shoulder_L = [-0.35, 0, 1.38];
+          pose.Elbow_L = [-0.42, 0, 0];
+          pose.Shoulder_R = [-0.35, 0, -1.38];
+          pose.Elbow_R = [-0.42, 0, 0];
         }
-        return;
-      }
-
-      if (celeb === 'airplane') {
+      } else if (celeb === 'airplane') {
         const sp = t * 11;
-        const bank = Math.sin(t * 3.8) * 0.24;
-        j.Pelvis.position.y = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
-        j.Pelvis.rotation.z = bank;
-        if (j.Spine) j.Spine.rotation.x = 0.20;
-        j.Hip_L.rotation.x = Math.sin(sp) * 0.72;
-        j.Hip_R.rotation.x = -Math.sin(sp) * 0.72;
-        j.Knee_L.rotation.x = Math.max(0.15, Math.sin(sp - 1.0) * 0.9 + 0.25);
-        j.Knee_R.rotation.x = Math.max(0.15, Math.sin(sp + 2.1) * 0.9 + 0.25);
-        j.Shoulder_L.rotation.set(0, 0, 1.48);
-        j.Shoulder_R.rotation.set(0, 0, -1.48);
-        return;
+        pose.pelvisY = entry.basePelvisY + Math.abs(Math.cos(sp)) * 0.08;
+        pose.Pelvis = [0, 0, Math.sin(t * 3.8) * 0.24];
+        pose.Spine = [0.20, 0, 0];
+        pose.Hip_L = [Math.sin(sp) * 0.72, 0, 0];
+        pose.Hip_R = [-Math.sin(sp) * 0.72, 0, 0];
+        pose.Knee_L = [Math.max(0.15, Math.sin(sp - 1.0) * 0.9 + 0.25), 0, 0];
+        pose.Knee_R = [Math.max(0.15, Math.sin(sp + 2.1) * 0.9 + 0.25), 0, 0];
+        pose.Shoulder_L = [0, 0, 1.48];
+        pose.Shoulder_R = [0, 0, -1.48];
+      } else {
+        const pump = Math.sin(t * 10);
+        pose.pelvisY = entry.basePelvisY + Math.max(0, pump) * 0.24;
+        pose.Spine = [-0.12, 0, 0];
+        pose.Head = [-0.25, 0, 0];
+        pose.Shoulder_L = [-2.1 + pump * 0.65, 0, 0.35];
+        pose.Elbow_L = [-1.25, 0, 0];
+        pose.Shoulder_R = [-2.1 + pump * 0.65, 0, -0.35];
+        pose.Elbow_R = [-1.25, 0, 0];
       }
-
-      const pump = Math.sin(t * 10);
-      j.Pelvis.position.y = entry.basePelvisY + Math.max(0, pump) * 0.24;
-      if (j.Spine) j.Spine.rotation.x = -0.12;
-      if (j.Head) j.Head.rotation.x = -0.25;
-      j.Shoulder_L.rotation.set(-2.1 + pump * 0.65, 0, 0.35);
-      j.Elbow_L.rotation.x = -1.25;
-      j.Shoulder_R.rotation.set(-2.1 + pump * 0.65, 0, -0.35);
-      j.Elbow_R.rotation.x = -1.25;
-      return;
-    }
-
-    // === 7. ATHLETIC READY / IDLE BREATHING STANCE ===
-    const breath = Math.sin(nowSec * 3.1 + p.id);
-    j.Pelvis.position.y = entry.basePelvisY - 0.025 + breath * 0.012;
-    if (j.Spine) j.Spine.rotation.x = p.role === 'GK' ? 0.18 : 0.06;
-    if (j.Head && p.role !== 'GK') {
-      j.Head.rotation.y = Math.sin(nowSec * 1.4 + p.id) * 0.14;
-    }
-    j.Hip_L.rotation.set(-0.10, 0, 0.06);
-    j.Knee_L.rotation.x = 0.18;
-    j.Hip_R.rotation.set(-0.10, 0, -0.06);
-    j.Knee_R.rotation.x = 0.18;
-
-    if (p.role === 'GK') {
-      j.Pelvis.position.y = entry.basePelvisY - 0.08 + breath * 0.015;
-      j.Hip_L.rotation.set(-0.24, 0, 0.18);
-      j.Knee_L.rotation.x = 0.42;
-      j.Hip_R.rotation.set(-0.24, 0, -0.18);
-      j.Knee_R.rotation.x = 0.42;
-      j.Shoulder_L.rotation.set(-0.55, 0, 0.38);
-      j.Elbow_L.rotation.x = -0.85;
-      j.Shoulder_R.rotation.set(-0.55, 0, -0.38);
-      j.Elbow_R.rotation.x = -0.85;
     } else {
-      j.Shoulder_L.rotation.set(0.05, 0, 0.12 + breath * 0.02);
-      j.Elbow_L.rotation.x = -0.25;
-      j.Shoulder_R.rotation.set(0.05, 0, -0.12 - breath * 0.02);
-      j.Elbow_R.rotation.x = -0.25;
+      // Athletic ready / idle breathing stance
+      blendSpeed = 12;
+      const breath = Math.sin(nowSec * 3.1 + p.id);
+      pose.pelvisY = entry.basePelvisY - 0.025 + breath * 0.012;
+      pose.Spine = [p.role === 'GK' ? 0.18 : 0.06, 0, 0];
+      pose.Hip_L = [-0.10, 0, 0.06];
+      pose.Knee_L = [0.18, 0, 0];
+      pose.Hip_R = [-0.10, 0, -0.06];
+      pose.Knee_R = [0.18, 0, 0];
+
+      if (p.role === 'GK') {
+        pose.pelvisY = entry.basePelvisY - 0.08 + breath * 0.015;
+        pose.Hip_L = [-0.24, 0, 0.18];
+        pose.Knee_L = [0.42, 0, 0];
+        pose.Hip_R = [-0.24, 0, -0.18];
+        pose.Knee_R = [0.42, 0, 0];
+        pose.Shoulder_L = [-0.55, 0, 0.38];
+        pose.Elbow_L = [-0.85, 0, 0];
+        pose.Shoulder_R = [-0.55, 0, -0.38];
+        pose.Elbow_R = [-0.85, 0, 0];
+      } else {
+        pose.Shoulder_L = [0.05, 0, 0.12 + breath * 0.02];
+        pose.Elbow_L = [-0.25, 0, 0];
+        pose.Shoulder_R = [0.05, 0, -0.12 - breath * 0.02];
+        pose.Elbow_R = [-0.25, 0, 0];
+      }
+    }
+
+    // LIVE HEAD-TO-BALL GAZE TRACKING (Players naturally watch the moving match ball!)
+    if (p.anim !== 'celebrate' && p.anim !== 'dejected' && p.anim !== 'slide' && p.anim !== 'dive') {
+      const toBallX = this.ballInterp.x - entry.interp.x;
+      const toBallZ = this.ballInterp.z - entry.interp.z;
+      const dBall = Math.hypot(toBallX, toBallZ);
+      if (dBall > 0.6 && dBall < 48) {
+        const ballAng = Math.atan2(toBallZ, toBallX);
+        let yawDiff = entry.interp.facing - ballAng;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        const clampedYaw = Math.max(-0.52, Math.min(0.52, yawDiff));
+        const pitchBall = Math.max(-0.35, Math.min(0.22, -(this.ballInterp.y - 1.45) / Math.max(3.5, dBall)));
+        pose.Head[1] += clampedYaw * 0.72;
+        pose.Head[0] += pitchBall * 0.65;
+      }
+    }
+
+    // Smooth exponential 17-bone motion blending (zero robotic 1-frame joint snapping!)
+    const alpha = 1 - Math.exp(-blendSpeed * dt);
+    j.Pelvis.position.set(0, lerp(j.Pelvis.position.y, pose.pelvisY, alpha), 0);
+    for (const k of [
+      'Pelvis', 'Spine', 'Chest', 'Neck', 'Head',
+      'Shoulder_L', 'Elbow_L', 'Shoulder_R', 'Elbow_R',
+      'Hip_L', 'Knee_L', 'Ankle_L', 'Hip_R', 'Knee_R', 'Ankle_R',
+    ]) {
+      const bone = j[k];
+      if (!bone) continue;
+      const tgt = pose[k];
+      bone.rotation.set(
+        lerp(bone.rotation.x, tgt[0], alpha),
+        lerp(bone.rotation.y, tgt[1], alpha),
+        lerp(bone.rotation.z, tgt[2], alpha)
+      );
     }
   }
 
@@ -2472,7 +2691,7 @@ export class StadiumRenderer {
       this.ballInterp.z = lerp(this.ballInterp.z, b.z, tLerp);
     }
 
-    this.ballMesh.position.set(this.ballInterp.x, this.ballInterp.y, this.ballInterp.z);
+    this.ballMesh.position.set(this.ballInterp.x, Math.max(0.25, this.ballInterp.y), this.ballInterp.z);
 
     // True World-Space Quaternion Rolling + Airborne 3D Spin (Zero Euler wobble, zero GC allocs!)
     const hSpeed = Math.hypot(b.vx, b.vz);
@@ -2541,21 +2760,28 @@ export class StadiumRenderer {
       const entry = this.playerMeshes.get(p.id);
       if (!entry) continue;
 
+      const prevFacing = entry.interp.facing;
       const pJump = Math.hypot(p.x - entry.interp.x, p.z - entry.interp.z);
       if (pJump > 6.5) {
         entry.interp.x = p.x;
         entry.interp.z = p.z;
         entry.interp.facing = p.facing;
+        entry.interp.turnBank = 0;
       } else {
         entry.interp.x = lerp(entry.interp.x, p.x, tLerp);
         entry.interp.z = lerp(entry.interp.z, p.z, tLerp);
         entry.interp.facing = lerpAngle(entry.interp.facing, p.facing, tLerp);
+        let dAng = entry.interp.facing - prevFacing;
+        while (dAng > Math.PI) dAng -= Math.PI * 2;
+        while (dAng < -Math.PI) dAng += Math.PI * 2;
+        const targetBank = Math.max(-0.22, Math.min(0.22, (dAng / Math.max(0.008, dt)) * 0.032));
+        entry.interp.turnBank = lerp(entry.interp.turnBank || 0, targetBank, 1 - Math.exp(-8 * dt));
       }
 
       entry.root.position.set(entry.interp.x, 0, entry.interp.z);
       entry.root.rotation.y = Math.PI / 2 - entry.interp.facing;
 
-      this._animateBlenderRig(entry, p, nowSec);
+      this._animateBlenderRig(entry, p, nowSec, dt);
 
       const isMyActive = myCtrl && myCtrl.activeId === p.id;
       const isPassTarget = passPreviewId !== null && passPreviewId === p.id && !isMyActive;
@@ -2676,9 +2902,25 @@ export class StadiumRenderer {
       }
     }
 
+    // Traveling-wave cloth animation on all 4 corner flags!
     for (let i = 0; i < this.cornerFlags.length; i++) {
-      this.cornerFlags[i].rotation.y = Math.sin(nowSec * 5.2 + i) * 0.25;
+      const flag = this.cornerFlags[i];
+      const base = flag.userData?.basePos;
+      if (base) {
+        const attr = flag.geometry.attributes.position;
+        for (let vi = 0; vi < attr.count; vi++) {
+          const bx = base[vi * 3];
+          const by = base[vi * 3 + 1];
+          const flap = Math.sin(nowSec * 9.0 - bx * 8.5 + i * 1.4) * 0.095 * (bx / 0.62);
+          attr.setXYZ(vi, bx, by, flap);
+        }
+        attr.needsUpdate = true;
+      }
     }
+
+    // Update 3D turf-spray particles & tight dynamic broadcast shadow frustum!
+    this._updateTurfParticles(dt);
+    this._updateDynamicShadows(snapshot);
 
     for (const net of this.netMeshes) {
       const ripple = b.netRipple > 0.02 && Math.sign(b.x) === net.userData.side ? b.netRipple : 0;

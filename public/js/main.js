@@ -186,6 +186,16 @@ class OfficeFCApp {
     window.addEventListener('touchend', unlockOnce);
     window.addEventListener('keydown', unlockOnce);
 
+    // Cleanly reset frame delta & held keys when tabbing away or locking phone!
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.input.keys.clear();
+        this.mobileTouch._resetState();
+      } else {
+        this._lastFrameTime = performance.now();
+      }
+    });
+
     // Sync eFootball Mobile Touch toggle badges
     const syncTouchBtns = () => {
       const on = this.mobileTouch.isEnabled();
@@ -238,6 +248,9 @@ class OfficeFCApp {
         return;
       }
       this.joinMultiplayerRoom(code);
+    });
+    document.getElementById('join-room-code')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('btn-join-room').click();
     });
 
     // Team Editor open/close
@@ -586,6 +599,8 @@ class OfficeFCApp {
     ws.onclose = () => {
       if (this.mode === 'MULTIPLAYER' || this.mode === 'LOBBY') {
         this._stopInputStream();
+        this._showToast('Disconnected from OfficeFC server. Returned to menu.', true);
+        this.leaveToMenu();
       }
     };
   }
@@ -659,6 +674,7 @@ class OfficeFCApp {
       this._showToast(msg.message, true);
       this._stopInputStream();
       this.input.setEnabled(false);
+      this.mobileTouch.setMatchActive(false);
       this.mode = 'LOBBY';
       this._showScreen('screen-lobby');
       return;
@@ -670,6 +686,7 @@ class OfficeFCApp {
       if (msg.status === 'LOBBY' && this.mode === 'MULTIPLAYER') {
         this._stopInputStream();
         this.input.setEnabled(false);
+        this.mobileTouch.setMatchActive(false);
         this.mode = 'LOBBY';
         this._showScreen('screen-lobby');
       }
@@ -694,10 +711,14 @@ class OfficeFCApp {
     if (msg.type === 'match_snapshot') {
       this.latestSnapshot = msg.snapshot;
       this._handleEvents(msg.snapshot);
-      document.getElementById('modal-pause').classList.toggle('hidden', !msg.snapshot.paused);
+      const isPaused = Boolean(msg.snapshot.paused);
+      document.getElementById('modal-pause').classList.toggle('hidden', !isPaused);
+      this.input.setEnabled(!isPaused && msg.snapshot.phase !== 'FULLTIME');
+      this.mobileTouch.setMatchActive(!isPaused && msg.snapshot.phase !== 'FULLTIME');
       if (msg.snapshot.phase === 'FULLTIME' && !this.fulltimeShown) {
         this.fulltimeShown = true;
         this.input.setEnabled(false);
+        this.mobileTouch.setMatchActive(false);
         this._showFulltimeModal(msg.snapshot);
       }
     }
@@ -795,6 +816,7 @@ class OfficeFCApp {
       this.localEngine.setPaused(!this.localEngine.paused);
       document.getElementById('modal-pause').classList.toggle('hidden', !this.localEngine.paused);
       this.input.setEnabled(!this.localEngine.paused);
+      this.mobileTouch.setMatchActive(!this.localEngine.paused);
     } else if (this.mode === 'MULTIPLAYER') {
       this._sendWs({ type: 'toggle_pause' });
     }
@@ -846,11 +868,28 @@ class OfficeFCApp {
         this.audio.playWhistle(ev.kind);
       } else if (ev.type === 'kick') {
         this.audio.playKick(ev.power, ev.kind);
+        if (typeof this.renderer.spawnTurfSpray === 'function' && ev.x !== undefined) {
+          this.renderer.spawnTurfSpray(ev.x, ev.z, ev.kind === 'shoot' || ev.kind === 'finesse' ? 14 : 7, ev.power || 0.5);
+        }
         if (ev.kind === 'shoot' && ev.power > 0.72) {
           this.renderer.triggerCameraShake(0.32);
         }
+      } else if (ev.type === 'touch') {
+        this.audio.playTouch();
+      } else if (ev.type === 'bounce') {
+        this.audio.playBounce(ev.impact);
+        if (typeof this.renderer.spawnTurfSpray === 'function' && ev.x !== undefined && ev.impact > 3.5) {
+          this.renderer.spawnTurfSpray(ev.x, ev.z, 6, 0.35);
+        }
+      } else if (ev.type === 'net') {
+        this.audio.playNetSwish(ev.speed);
+      } else if (ev.type === 'ooh') {
+        this.audio.playCrowdOoh(ev.intensity);
       } else if (ev.type === 'tackle') {
-        this.audio.playTackle();
+        this.audio.playTackle(Boolean(ev.isSlide));
+        if (typeof this.renderer.spawnTurfSpray === 'function' && ev.x !== undefined) {
+          this.renderer.spawnTurfSpray(ev.x, ev.z, ev.isSlide ? 18 : 8, ev.isSlide ? 0.85 : 0.45);
+        }
       } else if (ev.type === 'save') {
         this.audio.playSave();
         this.renderer.triggerCameraShake(0.28);
@@ -935,6 +974,7 @@ class OfficeFCApp {
         if (this.latestSnapshot.phase === 'FULLTIME' && !this.fulltimeShown) {
           this.fulltimeShown = true;
           this.input.setEnabled(false);
+          this.mobileTouch.setMatchActive(false);
           this._showFulltimeModal(this.latestSnapshot);
         }
 

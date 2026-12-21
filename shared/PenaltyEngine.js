@@ -1,4 +1,5 @@
 import { sanitizeTeam, PLAY_STYLES, CELEBRATION_LABELS } from './presets.js';
+import { resolveKitClash } from './FootballEngine.js';
 import {
   PHYS,
   clamp,
@@ -46,10 +47,9 @@ export class PenaltyEngine {
     this.diff = DIFF_AI[this.difficulty];
     this.humanTeams = new Set(options.humanTeams || [0]);
 
-    this.teams = [
-      sanitizeTeam(options.homeTeam, 0),
-      sanitizeTeam(options.awayTeam, 1),
-    ];
+    const t0 = sanitizeTeam(options.homeTeam, 0);
+    const t1 = resolveKitClash(t0, sanitizeTeam(options.awayTeam, 1));
+    this.teams = [t0, t1];
 
     this.kickerOrders = [
       buildKickerOrder(this.teams[0]),
@@ -223,6 +223,7 @@ export class PenaltyEngine {
     // Authentic left-footed vs right-footed penalty approach!
     const LEFT_FOOTED = new Set(['Messi', 'Marcelo', 'Roberto Carlos', 'Salah', 'Haaland', 'Theo', 'Ashley Cole']);
     const isLeftFoot = LEFT_FOOTED.has(kickerInfo.name);
+    this.kickerIsLeftFoot = isLeftFoot;
     this.kickerPlayer = {
       id: kTeam * 16 + kickerInfo.rosterIdx,
       team: kTeam,
@@ -361,13 +362,15 @@ export class PenaltyEngine {
         if (shootHeld) {
           this.chargeActive = true;
           this.chargeTime = Math.min(1.0, this.chargeTime + dt * 1.18);
-          this.chosenFinesse = kInp.finesse;
+          // Latch finesse during charge so releasing Q 1 frame early doesn't lose curve!
+          if (kInp.finesse) this.chosenFinesse = true;
         } else if (this.chargeActive) {
           this._beginRunup(clamp(this.chargeTime, 0.14, 1.0), this.chosenFinesse);
         }
 
         if (this.phase === 'AIMING' && this.phaseTimer <= 0) {
-          this._beginRunup(0.62, false);
+          const timeoutPower = this.chargeActive ? clamp(this.chargeTime, 0.25, 0.92) : 0.62;
+          this._beginRunup(timeoutPower, this.chosenFinesse);
         }
       } else {
         this.aiKickDelay -= dt;
@@ -396,7 +399,7 @@ export class PenaltyEngine {
 
       const kp = this.kickerPlayer;
       const targetX = SPOT_X - 0.62;
-      const targetZ = -0.14;
+      const targetZ = this.kickerIsLeftFoot ? 0.16 : -0.16;
       const dx = targetX - kp.x;
       const dz = targetZ - kp.z;
       const d = Math.hypot(dx, dz) || 1;
@@ -406,7 +409,9 @@ export class PenaltyEngine {
       kp.vz = (dz / d) * (stepDist / dt);
       kp.x = Math.min(targetX, kp.x + (dx / d) * stepDist);
       kp.z += (dz / d) * stepDist;
-      kp.facing = Math.atan2(targetZ - kp.z, targetX - kp.x);
+      if (d > 0.08) {
+        kp.facing = Math.atan2(targetZ - kp.z, targetX - kp.x);
+      }
       kp.animState = 'jog';
       kp.animTimer += dt * 10;
 
@@ -450,15 +455,38 @@ export class PenaltyEngine {
       this.phaseTimer -= dt;
       this._stepPenaltyBallSubstepped(dt, true);
 
+      // Smoothly land & damp goalkeeper dive instead of freezing mid-air!
+      const gk = this.gkPlayer;
+      if (gk.animState === 'dive') {
+        const maxZ = PITCH_CFG.goalWidth * 0.5 - 0.25;
+        gk.z = clamp(gk.z + gk.vz * dt, -maxZ, maxZ);
+        gk.vz *= Math.exp(-5.0 * dt);
+        if (this.phaseTimer < 1.35) gk.animState = 'idle';
+      }
+
       if (this.lastOutcome === 'goal') {
         if (this.kickerPlayer.animState !== 'celebrate') {
           this.kickerPlayer.animState = 'celebrate';
           this.kickerPlayer.animTimer = 0;
         }
         this.kickerPlayer.animTimer += dt;
-        this.kickerPlayer.facing = Math.PI * 0.85;
+        // Face slightly toward the broadcast celebration camera so face, crest & pose shine!
+        this.kickerPlayer.facing = Math.PI * 0.80;
+        for (const pl of this.players) {
+          if (pl.id !== this.kickerPlayer.id && pl.id !== this.gkPlayer.id) {
+            pl.animState = pl.team === this.kickingTeam ? 'celebrate_mate' : 'dejected';
+            pl.animTimer += dt;
+          }
+        }
       } else {
-        this.kickerPlayer.animState = 'idle';
+        this.kickerPlayer.animState = 'dejected';
+        this.kickerPlayer.animTimer += dt;
+        for (const pl of this.players) {
+          if (pl.id !== this.kickerPlayer.id && pl.id !== this.gkPlayer.id) {
+            pl.animState = pl.team !== this.kickingTeam ? 'celebrate_mate' : 'dejected';
+            pl.animTimer += dt;
+          }
+        }
       }
 
       if (this.phaseTimer <= 0) {
@@ -470,22 +498,21 @@ export class PenaltyEngine {
   _updateGkSelection(gTeam, gInp, dt) {
     const gk = this.gkPlayer;
     if (this.humanTeams.has(gTeam)) {
-      if (!this.gkLocked) {
-        if (gInp.mobileDive) {
-          this.gkAimSide = gInp.mobileDive.side;
-          this.gkAimHigh = gInp.mobileDive.high;
-          if (gInp.mobileDive.lock) this.gkLocked = true;
-        } else {
-          if (gInp.mx < -0.25) this.gkAimSide = -1;
-          else if (gInp.mx > 0.25) this.gkAimSide = 1;
-          else this.gkAimSide = 0;
+      const canEditMobile = this.phase === 'AIMING' || !this.gkLocked;
+      if (gInp.mobileDive && canEditMobile) {
+        this.gkAimSide = gInp.mobileDive.side;
+        this.gkAimHigh = gInp.mobileDive.high;
+        if (gInp.mobileDive.lock) this.gkLocked = true;
+      } else if (!this.gkLocked) {
+        if (gInp.mx < -0.25) this.gkAimSide = -1;
+        else if (gInp.mx > 0.25) this.gkAimSide = 1;
+        else this.gkAimSide = 0;
 
-          if (gInp.mz < -0.25) this.gkAimHigh = 1;
-          else if (gInp.mz > 0.25) this.gkAimHigh = 0;
+        if (gInp.mz < -0.25) this.gkAimHigh = 1;
+        else if (gInp.mz > 0.25) this.gkAimHigh = 0;
 
-          if (gInp.shootBtn || gInp.passBtn) {
-            this.gkLocked = true;
-          }
+        if (gInp.shootBtn || gInp.passBtn) {
+          this.gkLocked = true;
         }
       }
       const previewZ = this.gkAimSide * 0.42;
@@ -567,11 +594,11 @@ export class PenaltyEngine {
     kp.facing = Math.atan2(solved.vz, solved.vx);
 
     this.stats.shots[this.kickingTeam]++;
-    if (Math.abs(targetZ) < PITCH_CFG.goalWidth * 0.5 && targetY < PITCH_CFG.goalHeight) {
+    if (Math.abs(targetZ) < PITCH_CFG.goalWidth * 0.5 - BALL_RADIUS && targetY < PITCH_CFG.goalHeight - BALL_RADIUS) {
       this.stats.shotsOnTarget[this.kickingTeam]++;
     }
 
-    this.emitEvent('kick', { kind: isPanenka ? 'lob' : finesse ? 'finesse' : 'shoot', power });
+    this.emitEvent('kick', { kind: isPanenka ? 'lob' : finesse ? 'finesse' : 'shoot', power, x: this.ball.x, z: this.ball.z });
     this._launchGkDive();
   }
 
@@ -603,18 +630,19 @@ export class PenaltyEngine {
       b,
       dt,
       PITCH_CFG,
-      { checkGoalFrame: true, inGoalNet: postResolved, singleGoalPosX: true },
+      { checkGoalFrame: true, inGoalNet: postResolved && this.lastOutcome === 'goal', singleGoalPosX: true },
       (ball) => {
         if (postResolved || ball.resolved) return false;
 
-        // 1. Substepped Goalkeeper Save Check (ZERO high-speed tunneling!)
+        // 1. Substepped Goalkeeper Save Check (aligned toward outstretched gloves along gkAimSide!)
         if (ball.x >= GK_LINE_X - 0.72 && ball.x <= GOAL_X + 0.12 && ball.vx > 0) {
           const gk = this.gkPlayer;
-          const dz = Math.abs(ball.z - gk.z);
-          const reachZ = this.gkAimSide === 0 ? 1.15 : 1.54;
+          const gloveCenterZ = gk.z + this.gkAimSide * 0.42;
+          const dz = Math.abs(ball.z - gloveCenterZ);
+          const reachZ = this.gkAimSide === 0 ? 1.12 : 1.38;
           let inHeight = false;
           if (this.gkAimSide === 0) {
-            inHeight = ball.y <= 2.38;
+            inHeight = ball.y <= (this.gkAimHigh ? 2.45 : 2.15);
           } else if (this.gkAimHigh === 1) {
             inHeight = ball.y >= 0.72 && ball.y <= 2.64;
           } else {
@@ -629,6 +657,7 @@ export class PenaltyEngine {
             ball.spinY = 0;
             this.stats.saves[1 - this.kickingTeam]++;
             this.emitEvent('save', { kind: 'parry', gkName: gk.name });
+            this.emitEvent('ooh', { intensity: 0.9 });
             this._resolveOutcome('save', `SAVED BY ${gk.name.toUpperCase()}!`);
             return true;
           }
@@ -694,10 +723,15 @@ export class PenaltyEngine {
         b.hitPost = true;
         b.postPart = ev.part;
         postEventThisStep = ev;
+      } else if (ev.type === 'bounce') {
+        this.emitEvent('bounce', { impact: ev.impact, x: ev.x, z: ev.z });
+      } else if (ev.type === 'net') {
+        this.emitEvent('net', { speed: ev.speed });
       }
     }
     if (postEventThisStep) {
       this.emitEvent('post', {});
+      this.emitEvent('ooh', { intensity: 1.0 });
     }
   }
 
@@ -717,6 +751,7 @@ export class PenaltyEngine {
 
     this.emitEvent('commentary', { text: headline });
     if (result !== 'goal') {
+      if (result === 'miss') this.emitEvent('ooh', { intensity: 0.75 });
       this.emitEvent('setpiece', { kind: result, team: kTeam, label: headline });
     }
   }

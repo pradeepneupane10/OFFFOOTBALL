@@ -48,6 +48,7 @@ export class BroadcastHUD {
     this.commentaryTimeout = null;
     this.goalTimeout = null;
     this.setPieceTimeout = null;
+    this._lastPenDotsKey = '';
   }
 
   showCommentary(text) {
@@ -147,22 +148,26 @@ export class BroadcastHUD {
       : `PENALTIES • RD ${pen.round}/5`;
 
     const totalSlots = Math.max(5, pen.history[0].length, pen.history[1].length);
-    const renderDots = (container, arr) => {
-      let html = '';
-      for (let i = 0; i < totalSlots; i++) {
-        const item = arr[i];
-        if (!item) {
-          html += `<span class="pen-dot"></span>`;
-        } else if (item.result === 'goal') {
-          html += `<span class="pen-dot goal">✓</span>`;
-        } else {
-          html += `<span class="pen-dot miss">✕</span>`;
+    const dotsKey = `${totalSlots}|${pen.history[0].map((h) => h.result).join(',')}|${pen.history[1].map((h) => h.result).join(',')}`;
+    if (dotsKey !== this._lastPenDotsKey) {
+      this._lastPenDotsKey = dotsKey;
+      const renderDots = (container, arr) => {
+        let html = '';
+        for (let i = 0; i < totalSlots; i++) {
+          const item = arr[i];
+          if (!item) {
+            html += `<span class="pen-dot"></span>`;
+          } else if (item.result === 'goal') {
+            html += `<span class="pen-dot goal">✓</span>`;
+          } else {
+            html += `<span class="pen-dot miss">✕</span>`;
+          }
         }
-      }
-      container.innerHTML = html;
-    };
-    renderDots(this.penDots0, pen.history[0]);
-    renderDots(this.penDots1, pen.history[1]);
+        container.innerHTML = html;
+      };
+      renderDots(this.penDots0, pen.history[0]);
+      renderDots(this.penDots1, pen.history[1]);
+    }
 
     const amKicker = myTeamIndex === pen.kickingTeam;
     const inAim = snapshot.phase === 'AIMING' || snapshot.phase === 'RUNUP';
@@ -231,17 +236,19 @@ export class BroadcastHUD {
     const mapZ = (z) => 4 + ((z / pitch.width) + 0.5) * (H - 8);
 
     const myActiveId = snapshot.control[myTeamIndex]?.activeId;
+    const myPassId = snapshot.control[myTeamIndex]?.passPreviewId;
 
     // Players
     for (const p of snapshot.players) {
       const rx = mapX(p.x);
       const ry = mapZ(p.z);
+      const isPassTarget = myPassId !== null && myPassId !== undefined && p.id === myPassId && p.id !== myActiveId;
       ctx.beginPath();
-      ctx.arc(rx, ry, p.id === myActiveId ? 4.8 : 3.6, 0, Math.PI * 2);
+      ctx.arc(rx, ry, p.id === myActiveId ? 4.8 : isPassTarget ? 4.4 : 3.6, 0, Math.PI * 2);
       ctx.fillStyle = p.role === 'GK' ? snapshot.teams[p.team].gkColor : snapshot.teams[p.team].primaryColor;
       ctx.fill();
-      ctx.lineWidth = p.id === myActiveId ? 1.8 : 1;
-      ctx.strokeStyle = p.id === myActiveId ? '#00f5a0' : '#ffffff';
+      ctx.lineWidth = p.id === myActiveId || isPassTarget ? 1.8 : 1;
+      ctx.strokeStyle = p.id === myActiveId ? '#00f5a0' : isPassTarget ? '#38f2ff' : '#ffffff';
       ctx.stroke();
     }
 

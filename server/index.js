@@ -78,19 +78,27 @@ wss.on('close', () => clearInterval(wsHeartbeat));
 
 // === MULTIPLAYER OFFICE ROOM MANAGER ===
 const rooms = new Map();
+const MAX_ROOMS = 200;
 
 function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 4; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+  for (let attempt = 0; attempt < 256; attempt++) {
+    let code = '';
+    for (let i = 0; i < 4; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    if (!rooms.has(code)) return code;
   }
-  return rooms.has(code) ? generateRoomCode() : code;
+  return `R${Date.now().toString(36).slice(-3).toUpperCase()}`;
 }
 
 function safeSend(ws, msg) {
   if (ws && ws.readyState === 1) {
-    ws.send(JSON.stringify(msg));
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // Ignore half-closed mobile socket errors
+    }
   }
 }
 
@@ -220,6 +228,11 @@ wss.on('connection', (ws) => {
 
   let currentRoom = null;
   let mySlot = -1;
+  let msgCountWindow = 0;
+  let msgWindowStart = Date.now();
+  const setMySlot = (s) => {
+    mySlot = s;
+  };
 
   const detachCurrentRoom = () => {
     if (!currentRoom || mySlot === -1) return;
@@ -232,6 +245,10 @@ wss.on('connection', (ws) => {
       if (mySlot === 0 && currentRoom.slots[1]) {
         currentRoom.slots[0] = currentRoom.slots[1];
         currentRoom.slots[1] = null;
+        // CRITICAL: update the promoted host's server-side slot closure too so they aren't soft-locked!
+        if (typeof currentRoom.slots[0].setSlot === 'function') {
+          currentRoom.slots[0].setSlot(0);
+        }
         safeSend(currentRoom.slots[0].ws, { type: 'room_joined', code: currentRoom.code, slotIndex: 0 });
       }
       stopRoomMatch(currentRoom);
@@ -243,6 +260,14 @@ wss.on('connection', (ws) => {
   };
 
   ws.on('message', (raw) => {
+    // Basic DoS / message flood protection (allows 120 msgs/sec per socket cleanly)
+    const nowMs = Date.now();
+    if (nowMs - msgWindowStart > 1000) {
+      msgWindowStart = nowMs;
+      msgCountWindow = 0;
+    }
+    if (++msgCountWindow > 120) return;
+
     let msg;
     try {
       msg = JSON.parse(String(raw));
@@ -253,6 +278,10 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'create_room') {
       detachCurrentRoom(); // Prevent zombie rooms if client re-hosts on same socket!
+      if (rooms.size >= MAX_ROOMS) {
+        safeSend(ws, { type: 'error', message: 'Server room capacity reached. Try again shortly.' });
+        return;
+      }
       const code = generateRoomCode();
       const team = sanitizeTeam(msg.team, 0);
       const validDiff = ['easy', 'medium', 'pro'].includes(msg.difficulty) ? msg.difficulty : 'medium';
@@ -271,6 +300,7 @@ wss.on('connection', (ws) => {
         slots: [
           {
             ws,
+            setSlot: setMySlot,
             playerName: String(msg.playerName || 'Host').slice(0, 18),
             ready: false,
             team,
@@ -310,6 +340,7 @@ wss.on('connection', (ws) => {
       room.lastActive = Date.now();
       room.slots[openIdx] = {
         ws,
+        setSlot: setMySlot,
         playerName: String(msg.playerName || 'Colleague').slice(0, 18),
         ready: false,
         team: sanitizeTeam(msg.team, openIdx),
@@ -325,7 +356,7 @@ wss.on('connection', (ws) => {
     if (!currentRoom || mySlot === -1) return;
     currentRoom.lastActive = Date.now();
 
-    if (msg.type === 'update_slot') {
+    if (msg.type === 'update_slot' && currentRoom.status === 'LOBBY') {
       const slot = currentRoom.slots[mySlot];
       if (!slot) return;
       if (msg.team) slot.team = sanitizeTeam(msg.team, mySlot);
@@ -335,7 +366,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (msg.type === 'update_settings' && mySlot === 0) {
+    if (msg.type === 'update_settings' && mySlot === 0 && currentRoom.status === 'LOBBY') {
       if (msg.gameMode === 'penalty' || msg.gameMode === 'match') currentRoom.settings.gameMode = msg.gameMode;
       if (msg.format && FORMAT_CONFIGS[msg.format]) currentRoom.settings.format = msg.format;
       if (msg.halfDurationSec) currentRoom.settings.halfDurationSec = Math.max(45, Math.min(360, Number(msg.halfDurationSec) || 120));
@@ -345,7 +376,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (msg.type === 'start_match' && mySlot === 0) {
+    if (msg.type === 'start_match' && mySlot === 0 && currentRoom.status === 'LOBBY') {
       startRoomMatch(currentRoom);
       return;
     }
@@ -362,7 +393,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (msg.type === 'rematch' && mySlot === 0) {
+    if (msg.type === 'rematch' && mySlot === 0 && currentRoom.engine && currentRoom.engine.phase === 'FULLTIME') {
       startRoomMatch(currentRoom);
       return;
     }

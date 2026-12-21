@@ -578,6 +578,14 @@ kbd {
   z-index: 15;
   pointer-events: none;
 }
+/* Subtle broadcast TV optical camera edge vignette for genuine live-sports depth */
+.hud-layer::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 48%, rgba(0, 0, 0, 0) 64%, rgba(2, 8, 18, 0.30) 100%);
+}
 
 .scorebug {
   position: fixed;

@@ -18,6 +18,7 @@ export class InputController {
 
     this.prevPadSwitch = false;
     this.prevPadPause = false;
+    this._lastMobileSwitchSeq = 0;
     this.gamepadConnectedName = null;
 
     this._onKeyDown = (e) => {
@@ -27,7 +28,8 @@ export class InputController {
 
       const code = e.code;
       if (code === 'Escape' || code === 'KeyP') {
-        if (this.enabled && this.callbacks.onPause) {
+        // Always allow Escape/P to toggle pause AND unpause!
+        if (this.callbacks.onPause) {
           e.preventDefault();
           this.callbacks.onPause();
         }
@@ -143,9 +145,9 @@ export class InputController {
     this.latched.shootBtn = false;
     this.latched.lobBtn = false;
 
-    // Standard Xbox / PlayStation Gamepad support
+    // Standard Xbox / PlayStation Gamepad support (scan all slots, not just index 0!)
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const pad = pads && pads[0];
+    const pad = Array.from(pads || []).find((p) => p && p.connected);
     if (pad) {
       const deadzone = 0.18;
       const ax = Math.abs(pad.axes[0] || 0) > deadzone ? pad.axes[0] : 0;
@@ -187,6 +189,10 @@ export class InputController {
         if (m.throughBtn) throughBtn = true;
         if (m.shootBtn) shootBtn = true;
         if (m.lobBtn) lobBtn = true;
+        if (m.switchSeq && m.switchSeq > this._lastMobileSwitchSeq) {
+          this.switchSeq += m.switchSeq - this._lastMobileSwitchSeq;
+          this._lastMobileSwitchSeq = m.switchSeq;
+        }
         if (m.mobileDive) mobileDive = m.mobileDive;
       }
     }

@@ -55,6 +55,8 @@ export class MobileTouchController {
     this._joyMaxR = 52;
     this._shootPointerId = null;
     this._shootStartY = 0;
+    this._panenkaTimer = null;
+    this._finesseReleaseTimer = null;
 
     this._bindJoystick();
     this._bindActionButtons();
@@ -90,6 +92,8 @@ export class MobileTouchController {
   _resetState() {
     this._joyPointerId = null;
     this._shootPointerId = null;
+    clearTimeout(this._panenkaTimer);
+    clearTimeout(this._finesseReleaseTimer);
     this.state.mx = 0;
     this.state.mz = 0;
     this.state.sprint = false;
@@ -196,6 +200,7 @@ export class MobileTouchController {
     };
     this.joyZone.addEventListener('pointerup', endStick);
     this.joyZone.addEventListener('pointercancel', endStick);
+    this.joyZone.addEventListener('lostpointercapture', endStick);
   }
 
   _bindHoldButton(el, prop, latchProp = null, extraDown = null, extraUp = null) {
@@ -220,6 +225,7 @@ export class MobileTouchController {
     };
     el.addEventListener('pointerup', release);
     el.addEventListener('pointercancel', release);
+    el.addEventListener('lostpointercapture', release);
   }
 
   _bindActionButtons() {
@@ -255,12 +261,14 @@ export class MobileTouchController {
         this._shootPointerId = null;
         this.btnShoot.classList.remove('pressed', 'is-finesse');
         this.state.shootBtn = false;
-        setTimeout(() => {
+        clearTimeout(this._finesseReleaseTimer);
+        this._finesseReleaseTimer = setTimeout(() => {
           if (!this.btnCurve?.classList.contains('pressed')) this.state.finesse = false;
         }, 40);
       };
       this.btnShoot.addEventListener('pointerup', endShoot);
       this.btnShoot.addEventListener('pointercancel', endShoot);
+      this.btnShoot.addEventListener('lostpointercapture', endShoot);
     }
 
     // Dedicated Penalty Shootout Kicker Pad (SHOOT, CURVE SHOT, 1-TAP PANENKA)
@@ -270,25 +278,29 @@ export class MobileTouchController {
       'shootBtn',
       'shootBtn',
       () => { this.state.finesse = true; },
-      () => { setTimeout(() => { this.state.finesse = false; }, 50); }
+      () => {
+        clearTimeout(this._finesseReleaseTimer);
+        this._finesseReleaseTimer = setTimeout(() => { this.state.finesse = false; }, 50);
+      }
     );
     const btnPanenka = document.getElementById('mbtn-pen-panenka');
     if (btnPanenka) {
       btnPanenka.addEventListener('pointerdown', (e) => {
         e.preventDefault();
+        clearTimeout(this._panenkaTimer);
         btnPanenka.classList.add('pressed');
         // Quick pulse triggers light-power Panenka chip!
         this.state.finesse = false;
         this.state.shootBtn = true;
         this.latched.shootBtn = true;
-        setTimeout(() => {
+        this._panenkaTimer = setTimeout(() => {
           this.state.shootBtn = false;
           btnPanenka.classList.remove('pressed');
         }, 70);
       });
     }
 
-    // Dedicated Penalty Shootout 5-Zone Goalkeeper Dive Pad!
+    // Dedicated Penalty Shootout 5-Zone Goalkeeper Dive Pad (re-pickable anytime during AIMING!)
     document.querySelectorAll('.mpgk-btn').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -298,7 +310,7 @@ export class MobileTouchController {
         this.state.mobileDive = {
           side: Number(btn.dataset.side) || 0,
           high: Number(btn.dataset.high) || 0,
-          lock: true,
+          lock: false,
         };
       });
     });

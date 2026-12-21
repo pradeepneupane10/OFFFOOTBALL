@@ -580,11 +580,11 @@ for (ox, oy, oz, rx, ry, rz) in [
         v.co.z = v.co.z * rz + oz
 finalize_skinned_mesh('Hair_Afro', bm_ha, [MAT_HAIR], lambda _co: {'Head': 1.0}, subsurf=0)
 
-# Sculpted Athletic Beard (Messi, Sergio Ramos, Van Dijk, Pirlo, Salah)
+# Sculpted Athletic Beard (front jaw/chin arc only — ZERO neck-back bleed!)
 bm_bd = build_loft_bm([
-    (0, -0.023, 1.576, 0.042, 0.049),
-    (0, -0.018, 1.614, 0.071, 0.082),
-    (0, -0.015, 1.644, 0.076, 0.082),
+    (0, -0.025, 1.579, 0.039, 0.045),
+    (0, -0.024, 1.612, 0.068, 0.066),
+    (0, -0.022, 1.640, 0.072, 0.064),
 ], segs=18)
 finalize_skinned_mesh('FacialHair_Beard', bm_bd, [MAT_HAIR], lambda _co: {'Head': 1.0}, subsurf=1)
 

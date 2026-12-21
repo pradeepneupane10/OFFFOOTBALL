@@ -68,6 +68,9 @@ export function sanitizeBallState(b) {
   b.spinX = clamp(safeNum(b.spinX, 0), -45, 45);
   b.spinY = clamp(safeNum(b.spinY, 0), -45, 45);
   b.spinZ = clamp(safeNum(b.spinZ, 0), -45, 45);
+  if (b.netRipple !== undefined) {
+    b.netRipple = clamp(safeNum(b.netRipple, 0), 0, 1);
+  }
 
   const spd = hypot3(b.vx, b.vy, b.vz);
   if (spd > PHYS.MAX_BALL_SPEED) {
@@ -179,6 +182,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
       const targetRoll = newSpeed / R;
       b.spinX += (targetRoll - b.spinX) * Math.min(1, 14 * dt);
       b.spinY *= Math.exp(-3.6 * dt);
+      b.spinZ *= Math.exp(-4.2 * dt);
     } else {
       b.vx = 0;
       b.vz = 0;
@@ -230,8 +234,8 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
         b.spinY *= 0.5;
       }
 
-      if (impactVy > 2.4) {
-        events.push({ type: 'bounce', impact: impactVy });
+      if (impactVy > 2.2) {
+        events.push({ type: 'bounce', impact: impactVy, x: b.x, z: b.z });
       }
     } else {
       b.vy = 0;
@@ -252,24 +256,30 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
       const signX = singleGoalPosX ? 1 : (Math.sign(b.x) || 1);
       const backNetX = signX * (halfLen + goalDepth - R);
       if (Math.abs(b.x) > Math.abs(backNetX)) {
+        const impSpd = Math.abs(b.vx);
         b.x = backNetX;
         b.vx = -b.vx * 0.05;
-        b.vy *= 0.22;
-        b.vz *= 0.28;
+        b.vy *= 0.20;
+        b.vz *= 0.25;
         b.netRipple = 1.0;
+        if (impSpd > 2.5) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
       }
       if (Math.abs(b.x) > halfLen) {
-        if (Math.abs(b.z) > goalHalfW - R) {
+        if (Math.abs(b.z) > goalHalfW - R && Math.abs(prevZ) <= goalHalfW + 0.2) {
+          const impSpd = Math.abs(b.vz);
           b.z = Math.sign(b.z) * (goalHalfW - R);
           b.vz = -b.vz * 0.08;
-          b.vx *= 0.35;
+          b.vx *= 0.32;
           b.netRipple = 1.0;
+          if (impSpd > 2.0) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
         }
         if (b.y > goalH - R) {
+          const impSpd = Math.abs(b.vy);
           b.y = goalH - R;
-          b.vy = -Math.abs(b.vy) * 0.12;
-          b.vx *= 0.45;
+          b.vy = -Math.abs(b.vy) * 0.10;
+          b.vx *= 0.42;
           b.netRipple = 1.0;
+          if (impSpd > 2.0) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
         }
       }
     } else {
@@ -322,10 +332,15 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
               b.z = pz + nz * (minD + 0.004);
               const vn = b.vx * nx + b.vz * nz;
               if (vn < 0) {
-                b.vx -= (1 + PHYS.POST_RESTITUTION) * vn * nx;
-                b.vz -= (1 + PHYS.POST_RESTITUTION) * vn * nz;
-                b.spinY *= 0.4;
-                events.push({ type: 'post', part: 'post', side });
+                const effRest = Math.max(PHYS.POST_RESTITUTION, Math.abs(vn) < 1.5 ? 0.82 : PHYS.POST_RESTITUTION);
+                b.vx -= (1 + effRest) * vn * nx;
+                b.vz -= (1 + effRest) * vn * nz;
+                // Subtle tangential spin kick off cylindrical post (authentic curl-in off woodwork!)
+                const spinTan = clamp(b.spinY * 0.04, -1.2, 1.2);
+                b.vx += -nz * spinTan;
+                b.vz += nx * spinTan;
+                b.spinY *= 0.42;
+                events.push({ type: 'post', part: 'post', side, x: b.x, y: b.y, z: b.z });
               }
             }
           }
@@ -344,10 +359,14 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
             b.y = Math.max(R, goalH + ny * (minD + 0.004));
             const vn = b.vx * nx + b.vy * ny;
             if (vn < 0) {
-              b.vx -= (1 + PHYS.POST_RESTITUTION) * vn * nx;
-              b.vy -= (1 + PHYS.POST_RESTITUTION) * vn * ny;
-              b.spinX *= 0.4;
-              events.push({ type: 'post', part: 'crossbar', side });
+              const effRest = Math.max(PHYS.POST_RESTITUTION, Math.abs(vn) < 1.5 ? 0.82 : PHYS.POST_RESTITUTION);
+              b.vx -= (1 + effRest) * vn * nx;
+              b.vy -= (1 + effRest) * vn * ny;
+              const spinTan = clamp(b.spinX * 0.035, -1.0, 1.0);
+              b.vx += ny * spinTan;
+              b.vy -= nx * spinTan;
+              b.spinX *= 0.42;
+              events.push({ type: 'post', part: 'crossbar', side, x: b.x, y: b.y, z: b.z });
             }
           }
         }
@@ -389,7 +408,8 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
  * Calls optional onSubstep(b, prevX, prevY, prevZ, subDt) after every substep for swept GK/goal/interception checks!
  */
 export function stepBallSubstepped(b, dt, pitch, options = {}, onSubstep = null) {
-  const safeDt = clamp(dt, 0, 0.05);
+  sanitizeBallState(b);
+  const safeDt = clamp(safeNum(dt, 0), 0, 0.05);
   if (safeDt <= 0) return [];
   const steps = Math.max(1, Math.ceil(safeDt / PHYS.MAX_SUBSTEP_DT));
   const subDt = safeDt / steps;
@@ -413,23 +433,26 @@ export function stepBallSubstepped(b, dt, pitch, options = {}, onSubstep = null)
  * Also computes authentic subtle backspin (clean turf glide, zero bunny-hop!) and optional bend.
  */
 export function solveGroundPass(dist, power, passRating = 80, stylePassMult = 1.0, isThrough = false) {
-  const d = clamp(dist, 1.5, 65);
+  const d = clamp(safeNum(dist, 8), 1.5, 65);
+  const pwr = clamp(safeNum(power, 0.45), 0.05, 1.0);
+  const rating = clamp(safeNum(passRating, 80), 40, 99);
+  const styleM = clamp(safeNum(stylePassMult, 1.0), 0.7, 1.3);
   // Crisp FIFA/eFootball turf pass pacing: brisk arrival so tiki-taka feels snappy & responsive!
-  const ratingBonus = 0.96 + (passRating / 100) * 0.12;
+  const ratingBonus = 0.96 + (rating / 100) * 0.12;
   const arrivalSpeed = isThrough
-    ? clamp(5.4 + power * 3.8, 5.0, 9.4)
-    : clamp(4.2 + power * 3.5 + (d > 20 ? 0.9 : 0), 4.0, 8.4);
+    ? clamp(5.4 + pwr * 3.8, 5.0, 9.4)
+    : clamp(4.2 + pwr * 3.5 + (d > 20 ? 0.9 : 0), 4.0, 8.4);
 
   // Analytical energy integral of rolling deceleration (v0^2 = v_arr^2 + 2 * a_eff * d)
   const avgDecel = PHYS.GRASS_ROLL_DECEL + PHYS.GRASS_VISCOUS * (arrivalSpeed + Math.sqrt(d) * 1.15);
   let v0 = Math.sqrt(arrivalSpeed * arrivalSpeed + 2 * avgDecel * d);
 
-  const powerFeel = isThrough ? (0.95 + power * 0.13) : (0.94 + power * 0.11);
-  v0 = clamp(v0 * powerFeel * ratingBonus * stylePassMult, 10.2, 30.5);
+  const powerFeel = isThrough ? (0.95 + pwr * 0.13) : (0.94 + pwr * 0.11);
+  v0 = clamp(v0 * powerFeel * ratingBonus * styleM, 10.2, 30.5);
 
   // Pure smooth grass roll (ZERO bunny-hop on short/medium passes!) + subtle driven backspin
-  const vy = d > 24 && power > 0.6 ? clamp((d - 22) * 0.03 * power, 0.05, 0.85) : 0.0;
-  const spinX = d > 12 ? -clamp(3.0 + power * 4.5, 2.0, 8.5) : (v0 / PHYS.BALL_RADIUS) * 0.7;
+  const vy = d > 24 && pwr > 0.6 ? clamp((d - 22) * 0.03 * pwr, 0.05, 0.85) : 0.0;
+  const spinX = d > 12 ? -clamp(3.0 + pwr * 4.5, 2.0, 8.5) : (v0 / PHYS.BALL_RADIUS) * 0.7;
 
   return { speed: v0, vy, spinX };
 }
@@ -440,15 +463,17 @@ export function solveGroundPass(dist, power, passRating = 80, stylePassMult = 1.
  * right onto (targetX, targetZ) with realistic backspin check-up on the bounce!
  */
 export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power, spinY = 0) {
-  const dx = targetX - startX;
-  const dz = targetZ - startZ;
-  const dist = Math.max(2.0, hypot2(dx, dz));
-  const dirX = dx / dist;
-  const dirZ = dz / dist;
+  const pwr = clamp(safeNum(power, 0.55), 0.05, 1.0);
+  const dx = safeNum(targetX - startX, 10);
+  const dz = safeNum(targetZ - startZ, 0);
+  const rawDist = hypot2(dx, dz);
+  const dist = Math.max(2.0, rawDist);
+  const dirX = rawDist > 0.01 ? dx / rawDist : 1;
+  const dirZ = rawDist > 0.01 ? dz / rawDist : 0;
 
   // Higher arc for longer cross-field switches & corners so ball clears defenders and drops cleanly!
-  const vy = clamp(6.8 + power * 4.2 + dist * 0.145, 6.4, 16.5);
-  const spinX = -clamp(4.5 + power * 4.5, 4.0, 9.5);
+  const vy = clamp(6.8 + pwr * 4.2 + dist * 0.145, 6.4, 16.5);
+  const spinX = -clamp(4.5 + pwr * 4.5, 4.0, 9.5);
 
   const approxT = (vy + Math.sqrt(vy * vy + 2 * PHYS.GRAVITY * Math.max(0, startY - PHYS.BALL_RADIUS))) / PHYS.GRAVITY;
   let vx = (dx / Math.max(0.45, approxT)) * 1.12;
@@ -510,14 +535,16 @@ export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power,
  * even with quadratic air drag, gravity, and full 3D Magnus curve!
  */
 export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY, targetZ, speed, spinX = 0, spinY = 0) {
-  const dx = goalX - startX;
-  const dz = targetZ - startZ;
+  const rawDx = safeNum(goalX - startX, 11);
+  const dx = Math.abs(rawDx) < 0.25 ? (rawDx >= 0 ? 0.25 : -0.25) : rawDx;
+  const dz = safeNum(targetZ - startZ, 0);
+  const safeSpd = clamp(safeNum(speed, 22), 6.0, PHYS.MAX_BALL_SPEED - 1);
   const horizDist = Math.max(1.0, hypot2(dx, dz));
-  const approxT = horizDist / Math.max(6.0, speed);
-  const dy = targetY - startY;
+  const approxT = horizDist / safeSpd;
+  const dy = safeNum(targetY - startY, 0.5);
 
-  let vx = (dx / horizDist) * speed;
-  let vz = (dz / horizDist) * speed;
+  let vx = (dx / horizDist) * safeSpd;
+  let vz = (dz / horizDist) * safeSpd;
   let vy = clamp((dy + 0.5 * PHYS.GRAVITY * approxT * approxT) / approxT, -1.0, 14.5);
 
   const dirSign = Math.sign(dx) || 1;
@@ -593,22 +620,26 @@ export function predictGoalPlaneIntercept(ball, targetX, ownDir, maxTime = 1.45)
  */
 export function predictPassInterceptPoint(ball, playerX, playerZ, playerMaxSpeed = 8.5, maxTime = 1.6) {
   const sim = {
-    x: ball.x, y: ball.y, z: ball.z,
-    vx: ball.vx, vy: ball.vy, vz: ball.vz,
-    spinX: ball.spinX || 0, spinY: ball.spinY || 0, spinZ: 0, netRipple: 0,
+    x: safeNum(ball.x, 0), y: Math.max(PHYS.BALL_RADIUS, safeNum(ball.y, PHYS.BALL_RADIUS)), z: safeNum(ball.z, 0),
+    vx: safeNum(ball.vx, 0), vy: safeNum(ball.vy, 0), vz: safeNum(ball.vz, 0),
+    spinX: safeNum(ball.spinX, 0), spinY: safeNum(ball.spinY, 0), spinZ: 0, netRipple: 0,
   };
   const stepDt = 0.03;
-  const maxSteps = Math.ceil(maxTime / stepDt);
-  let best = { x: ball.x, z: ball.z, t: 0 };
+  const maxSteps = Math.ceil(clamp(maxTime, 0.2, 3.0) / stepDt);
+  let bestReachable = null;
+  let best = { x: sim.x, z: sim.z, t: 0 };
 
   for (let i = 1; i <= maxSteps; i++) {
     stepBallSubstep(sim, stepDt, null, { checkGoalFrame: false });
     const t = i * stepDt;
     const distToPlayer = hypot2(sim.x - playerX, sim.z - playerZ);
-    if (sim.y <= 1.85 && distToPlayer <= playerMaxSpeed * t + 0.85) {
-      return { x: sim.x, z: sim.z, t };
+    if (sim.y <= 2.15) {
+      bestReachable = { x: sim.x, z: sim.z, t };
+      if (distToPlayer <= playerMaxSpeed * t + 0.85) {
+        return bestReachable;
+      }
     }
     best = { x: sim.x, z: sim.z, t };
   }
-  return best;
+  return bestReachable || best;
 }

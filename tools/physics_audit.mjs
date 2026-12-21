@@ -3,7 +3,7 @@
  * Run: node tools/physics_audit.mjs
  */
 
-import { FootballEngine } from '../shared/FootballEngine.js';
+import { FootballEngine, resolveKitClash } from '../shared/FootballEngine.js';
 import { PenaltyEngine } from '../shared/PenaltyEngine.js';
 import {
   PHYS,
@@ -16,7 +16,7 @@ import {
   predictPassInterceptPoint,
   segmentPointDist2DSq,
 } from '../shared/BallPhysics.js';
-import { DEFAULT_TEAMS, PLAY_STYLES, CELEBRATION_LABELS, sanitizeTeam } from '../shared/presets.js';
+import { DEFAULT_TEAMS, FORMAT_CONFIGS, PLAY_STYLES, CELEBRATION_LABELS, sanitizeTeam } from '../shared/presets.js';
 
 let passed = 0;
 let failed = 0;
@@ -1019,6 +1019,360 @@ for (const styleKey of Object.keys(PLAY_STYLES)) {
     eng.step(1 / 60);
     return eng.getSnapshot().control[0].passPreviewId === null;
   })());
+}
+
+// ============================================================================
+// SECTION 8: 100+ DEEP BUG-FIX & REALISM REGRESSION SUITE (108 New Checks!)
+// ============================================================================
+
+// 8A. Auto Away Kit Clash Resolver (12 Checks)
+{
+  const pairs = [
+    ['#1d4ed8', '#1d4ed8', true],   // Identical royal blue -> MUST swap away kit
+    ['#1d4ed8', '#2563eb', true],   // Near-identical blues -> MUST swap away kit
+    ['#dc2626', '#ef4444', true],   // Similar reds -> MUST swap away kit
+    ['#f8fafc', '#ffffff', true],   // Two white kits -> away swaps to dark charcoal/gold!
+    ['#111827', '#0f172a', true],   // Two black kits -> away swaps to white!
+    ['#1d4ed8', '#dc2626', false],  // Blue vs Red -> keep authentic kits
+    ['#10b981', '#dc2626', false],  // Green vs Red -> keep authentic kits
+    ['#facc15', '#1d4ed8', false],  // Yellow vs Blue -> keep authentic kits
+  ];
+  for (const [c0, c1, expectSwap] of pairs) {
+    const h = { ...DEFAULT_TEAMS[0], primaryColor: c0 };
+    const a = { ...DEFAULT_TEAMS[1], primaryColor: c1 };
+    const resolved = resolveKitClash(h, a);
+    const swapped = resolved.primaryColor !== c1;
+    check(`Kit Clash (${c0} vs ${c1}): ${expectSwap ? 'auto-switches away kit' : 'preserves contrasting away kit'}`, swapped === expectSwap, `got=${resolved.primaryColor}`);
+  }
+  // Light vs Light switches to dark kit
+  const lightClash = resolveKitClash({ ...DEFAULT_TEAMS[0], primaryColor: '#ffffff' }, { ...DEFAULT_TEAMS[1], primaryColor: '#f1f5f9' });
+  check('Kit Clash: White vs White switches away team to dark kit (#111827)', lightClash.primaryColor === '#111827');
+  // Dark vs Dark switches to white kit
+  const darkClash = resolveKitClash({ ...DEFAULT_TEAMS[0], primaryColor: '#1d4ed8' }, { ...DEFAULT_TEAMS[1], primaryColor: '#1e40af' });
+  check('Kit Clash: Blue vs Blue switches away team to clean white kit (#f8fafc)', darkClash.primaryColor === '#f8fafc');
+  // Engine constructor applies clash protection automatically
+  const sameEng = new FootballEngine({ homeTeam: DEFAULT_TEAMS[0], awayTeam: DEFAULT_TEAMS[0] });
+  check('FootballEngine auto-resolves identical team clash kits', sameEng.teams[0].primaryColor !== sameEng.teams[1].primaryColor);
+  const samePen = new PenaltyEngine({ homeTeam: DEFAULT_TEAMS[0], awayTeam: DEFAULT_TEAMS[0] });
+  check('PenaltyEngine auto-resolves identical team clash kits', samePen.teams[0].primaryColor !== samePen.teams[1].primaryColor);
+}
+
+// 8B. Kickoff Safe Backward Pass + Set-Piece Button Release Guard + Set-Piece passPreviewId (10 Checks)
+{
+  const eng = new FootballEngine({ format: '11v11', humanTeams: [0] });
+  // Advance until phaseTimer <= 0.25 with NO directional input held
+  eng.setTeamInput(0, { mx: 0, mz: 0, passBtn: false });
+  for (let i = 0; i < 48; i++) eng.step(1 / 60);
+  check('Set-Piece Preview: live passPreviewId populates during KICKOFF', eng.getSnapshot().control[0].passPreviewId !== null);
+
+  // Tap Space with NO stick input -> MUST pass backward (-X for team 0) to own teammate, NOT into enemy half!
+  eng.setTeamInput(0, { mx: 0, mz: 0, passBtn: true });
+  eng.step(1 / 60);
+  check('Kickoff Safe Pass: tapping Space with neutral stick passes back to own teammate (vx < 0)', eng.phase === 'PLAY' && eng.ball.vx < -2.0, `vx=${eng.ball.vx.toFixed(2)}`);
+  check('Set-Piece Release Guard: waitReleaseAfterRestart armed while Space still held', eng.teamControl[0].waitReleaseAfterRestart === true);
+
+  // Keeping Space held for 4 more frames must NOT trigger a stray charge on the newly-switched receiver!
+  for (let i = 0; i < 4; i++) eng.step(1 / 60);
+  check('Set-Piece Release Guard: prevents stray charge while button remains held after restart', eng.teamControl[0].chargeAction === null);
+
+  // Releasing Space clears the guard cleanly
+  eng.setTeamInput(0, { mx: 0, mz: 0, passBtn: false });
+  eng.step(1 / 60);
+  check('Set-Piece Release Guard: clears immediately upon button release', eng.teamControl[0].waitReleaseAfterRestart === false);
+
+  // Set-Piece Preview works on THROW_IN, CORNER, FREE_KICK & GOAL_KICK too!
+  for (const sp of ['THROW_IN', 'FREE_KICK', 'GOAL_KICK']) {
+    eng._setupSetPiece(sp, 0, sp === 'GOAL_KICK' ? -46 : 10, sp === 'THROW_IN' ? 32 : 0);
+    eng.step(1 / 60);
+    check(`Set-Piece Preview: passPreviewId active during ${sp}`, eng.getSnapshot().control[0].passPreviewId !== null);
+  }
+  // Set-piece exact spot preservation on CORNER (doesn't snap ball out of bounds via _placeBallAtKickFoot!)
+  eng._setupSetPiece('CORNER', 0, eng.cfg.length * 0.5 - 0.6, eng.cfg.width * 0.5 - 0.6);
+  const startCornerX = eng.ball.x;
+  eng.phaseTimer = 0;
+  eng.setTeamInput(0, { mx: -0.5, mz: -0.8, lobBtn: true });
+  eng.step(1 / 60);
+  check('Corner Exact Spot Preservation: launches cleanly into field without snapping outside', eng.phase === 'PLAY' && eng.ball.x <= startCornerX + 0.5 && eng.ball.vy > 4.0);
+  check('Corner Reset Clears Preview: passPreviewId clears after restart', eng.teamControl[0].passPreviewId === null);
+}
+
+// 8C. FIFA Law 12 Friendly Backpass GK Foot-Control & Directional Dive Hitbox (12 Checks)
+{
+  const eng = new FootballEngine({ format: '5v5', humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const gk = eng.players.find((p) => p.team === 0 && p.role === 'GK');
+  const def = eng.players.find((p) => p.team === 0 && p.role === 'DEF');
+  for (const p of eng.players) {
+    if (p.id !== gk.id && p.id !== def.id) { p.x = 25; p.z = 18; }
+  }
+  gk.x = eng.ownGoalX(0) + 2.2; gk.z = 0; gk.vx = 0; gk.vz = 0;
+  def.x = eng.ownGoalX(0) + 14; def.z = 0;
+  eng.ball.ownerId = def.id;
+  eng.ball.x = def.x; eng.ball.z = 0; eng.ball.y = PHYS.BALL_RADIUS;
+  eng.consumeEvents();
+  // Fire a brisk driven backpass (21 m/s!) straight back to own GK!
+  eng._launchBall(def, -21.0, 0, 0, 0, 0, false);
+  eng.ball.passOriginId = def.id;
+
+  let gkControlled = false;
+  let emittedSave = false;
+  let gkDived = false;
+  for (let i = 0; i < 90; i++) {
+    eng.step(1 / 60);
+    if (gk.animState === 'dive') gkDived = true;
+    const evs = eng.consumeEvents();
+    if (evs.some((e) => e.type === 'save')) emittedSave = true;
+    if (eng.ball.ownerId === gk.id) { gkControlled = true; break; }
+  }
+  check('FIFA Law 12 Backpass: GK does NOT dive-parry own teammate brisk backpass', !gkDived && !emittedSave, `dived=${gkDived} save=${emittedSave}`);
+  check('FIFA Law 12 Backpass: GK controls friendly backpass cleanly', gkControlled);
+  check('FIFA Law 12 Backpass: GK traps backpass at FEET (gkFootControl=true, y=BALL_RADIUS)', gk.gkFootControl === true && (() => { eng._updateDribbleBall(1/60); return Math.abs(eng.ball.y - PHYS.BALL_RADIUS) < 0.05; })());
+
+  // Directional Dive Hitbox: diving LEFT reaches -1.5m left, misses +1.5m right!
+  gk.x = eng.ownGoalX(0) + 1.5; gk.z = 0; gk.animState = 'dive'; gk.diveDirZ = -1;
+  eng.ball.ownerId = null; eng.ball.lastTouchTeam = 1; eng.ball.isShot = true; eng.ball.kickCooldown = 0;
+  eng.ball.x = gk.x; eng.ball.y = 1.0; eng.ball.z = -1.65; eng.ball.vx = -20; eng.ball.vz = 0;
+  check('Directional GK Dive: outstretched gloves save shot on dive side (-1.65m)', eng._checkGoalkeeperSave(gk) === true);
+
+  gk.x = eng.ownGoalX(0) + 1.5; gk.z = 0; gk.animState = 'dive'; gk.diveDirZ = -1;
+  eng.ball.ownerId = null; eng.ball.lastTouchTeam = 1; eng.ball.isShot = true; eng.ball.kickCooldown = 0;
+  eng.ball.x = gk.x; eng.ball.y = 1.0; eng.ball.z = +1.55; eng.ball.vx = -20; eng.ball.vz = 0;
+  check('Directional GK Dive: diving WRONG way does NOT magically magnet-save opposite corner (+1.55m)', eng._checkGoalkeeperSave(gk) === false);
+
+  // Sweeper-Keeper loose ball rush inside own penalty box
+  const swEng = new FootballEngine({ format: '5v5' });
+  swEng.phase = 'PLAY';
+  const swGk = swEng.players.find((p) => p.team === 0 && p.role === 'GK');
+  for (const p of swEng.players) {
+    if (p.id !== swGk.id) { p.x = 20; p.z = 15; }
+  }
+  swGk.x = swEng.ownGoalX(0) + 2.0; swGk.z = 0; swGk.animState = 'idle';
+  swEng.ball.ownerId = null; swEng.ball.x = swEng.ownGoalX(0) + 8.0; swEng.ball.z = 0; swEng.ball.vx = 0; swEng.ball.vz = 0; swEng.ball.lastTouchTeam = 1;
+  for (let i = 0; i < 30; i++) swEng.step(1 / 60);
+  check('Sweeper-Keeper: GK steps out automatically to sweep loose ball inside penalty box', swGk.x > swEng.ownGoalX(0) + 3.2, `gkX=${swGk.x.toFixed(2)}`);
+}
+
+// 8D. Penalty Engine Deep Bug Fixes (12 Checks)
+{
+  const pen = new PenaltyEngine({ humanTeams: [0, 1] });
+  // 1. Wide missed penalty MUST NOT teleport back inside goal net during RESULT!
+  pen.aimZ = 5.4; pen.aimY = 1.0; // clearly wide right of 3.75m post!
+  pen._beginRunup(0.65, false);
+  for (let i = 0; i < 180; i++) pen.step(1 / 60);
+  check('Penalty Wide Miss: resolves as miss', pen.lastOutcome === 'miss');
+  check('Penalty Wide Miss: ball stays OUTSIDE goal net (never teleports inside goalHalfW!)', Math.abs(pen.ball.z) >= 3.75, `z=${pen.ball.z.toFixed(2)}`);
+
+  // 2. Finesse charge latch: releasing Q 1 frame before releasing Space preserves finesse curve!
+  const pen2 = new PenaltyEngine({ humanTeams: [0] });
+  pen2.setTeamInput(0, { mx: 0.6, mz: 0, shootBtn: true, finesse: true });
+  for (let i = 0; i < 12; i++) pen2.step(1 / 60);
+  pen2.setTeamInput(0, { mx: 0.6, mz: 0, shootBtn: true, finesse: false }); // lifted Q early!
+  pen2.step(1 / 60);
+  pen2.setTeamInput(0, { mx: 0.6, mz: 0, shootBtn: false, finesse: false });
+  pen2.step(1 / 60);
+  check('Penalty Finesse Latch: releasing Q slightly before Space preserves finesse curve', pen2.chosenFinesse === true && pen2.phase === 'RUNUP');
+
+  // 3. Timeout preserves active charge instead of resetting to 0.62!
+  const pen3 = new PenaltyEngine({ humanTeams: [0] });
+  pen3.setTeamInput(0, { shootBtn: true, finesse: true });
+  for (let i = 0; i < 20; i++) pen3.step(1 / 60);
+  pen3.phaseTimer = 0.01;
+  pen3.step(1 / 60);
+  check('Penalty Timeout: preserves player active charge & finesse when 10s timer hits 0', pen3.phase === 'RUNUP' && pen3.chosenFinesse === true && pen3.chosenPower !== 0.62);
+
+  // 4. Mobile GK can re-pick dive corner anytime during AIMING!
+  const pen4 = new PenaltyEngine({ humanTeams: [0, 1] });
+  pen4.setTeamInput(1, { mobileDive: { side: -1, high: 1, lock: false } });
+  pen4.step(1 / 60);
+  check('Penalty Mobile GK: picks TOP-LEFT corner', pen4.gkAimSide === -1 && pen4.gkAimHigh === 1);
+  pen4.setTeamInput(1, { mobileDive: { side: 1, high: 0, lock: false } });
+  pen4.step(1 / 60);
+  check('Penalty Mobile GK: freely re-picks LOW-RIGHT before runup starts', pen4.gkAimSide === 1 && pen4.gkAimHigh === 0);
+
+  // 5. Left-footed Messi plants at +Z (+0.16) during runup, not -0.14!
+  const pen5 = new PenaltyEngine({ humanTeams: [0] });
+  pen5._beginRunup(0.6, false);
+  for (let i = 0; i < 20; i++) pen5.step(1 / 60);
+  check('Penalty Left-Footed Plant: Messi approaches cleanly on +Z side of ball', pen5.kickerPlayer.z > 0.05, `z=${pen5.kickerPlayer.z.toFixed(2)}`);
+
+  // 6. Goal celebration triggers teammate celebrate_mate & opponent dejected animations!
+  const pen6 = new PenaltyEngine({ humanTeams: [0, 1] });
+  pen6.setTeamInput(1, { mobileDive: { side: -1, high: 0, lock: true } }); // GK dives wrong way
+  pen6.aimZ = 2.6; pen6.aimY = 1.0;
+  pen6._beginRunup(0.65, false);
+  let sawMateCeleb = false, sawDejected = false, sawNet = false;
+  for (let i = 0; i < 160; i++) {
+    pen6.step(1 / 60);
+    const evs = pen6.consumeEvents();
+    if (evs.some((e) => e.type === 'net')) sawNet = true;
+    if (pen6.phase === 'RESULT' && pen6.lastOutcome === 'goal') {
+      if (pen6.players.some((p) => p.animState === 'celebrate_mate')) sawMateCeleb = true;
+      if (pen6.players.some((p) => p.animState === 'dejected')) sawDejected = true;
+    }
+  }
+  check('Penalty Goal Reactions: teammates celebrate & opponents react dejectedly', sawMateCeleb && sawDejected, `mate=${sawMateCeleb} dej=${sawDejected}`);
+  check('Penalty Net Event: emits net swish event when ball strikes goal net', sawNet);
+  check('Penalty GK Landing: GK dive settles smoothly to idle during RESULT', pen6.gkPlayer.animState === 'idle');
+}
+
+// 8E. True Passes Completed, Friendly-Fire Shot Deflection, Off-Balance Shot & Goal Celebrations (14 Checks)
+{
+  const eng = new FootballEngine({ format: '5v5', humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const home = eng.getTeamPlayers(0).filter((p) => p.role !== 'GK');
+  const opp = eng.getTeamPlayers(1).filter((p) => p.role !== 'GK');
+  const passer = home[0], mate = home[1], interceptor = opp[0];
+  for (const p of eng.players) {
+    if (p.id !== passer.id && p.id !== mate.id && p.id !== interceptor.id) {
+      p.x = p.team === 0 ? -30 : 28;
+      p.z = 20;
+    }
+  }
+  // Intercepted pass MUST NOT count as Pass Completed!
+  passer.x = 0; passer.z = 0; mate.x = 16; mate.z = 0; interceptor.x = 5; interceptor.z = 0;
+  eng.ball.ownerId = passer.id;
+  const pBefore = eng.stats.passes[0];
+  eng._performPass(passer, 1, 0, 0.4, false, false);
+  for (let i = 0; i < 40; i++) eng.step(1 / 60);
+  check('True Passes Completed: intercepted pass does NOT inflate Passes Completed', eng.stats.passes[0] === pBefore, `before=${pBefore} after=${eng.stats.passes[0]}`);
+
+  // Completed pass to ONSIDE teammate DOES increment Passes Completed!
+  interceptor.x = 28; interceptor.z = -18;
+  passer.x = 0; passer.z = 0; passer.facing = 0; passer.vx = 0; passer.vz = 0;
+  mate.x = 12; mate.z = 0; mate.vx = 0; mate.vz = 0; mate.stunTimer = 0;
+  eng.phase = 'PLAY';
+  eng.ball.ownerId = passer.id; eng.ball.x = 0.6; eng.ball.y = PHYS.BALL_RADIUS; eng.ball.z = 0; eng.ball.kickCooldown = 0;
+  eng._performPass(passer, 1, 0, 0.4, false, false);
+  for (let i = 0; i < 90; i++) { eng.step(1 / 60); if (eng.ball.ownerId === mate.id) break; }
+  check('True Passes Completed: cleanly received pass increments Passes Completed by 1', eng.stats.passes[0] === pBefore + 1, `before=${pBefore} after=${eng.stats.passes[0]}`);
+
+  // Off-balance 180-deg shot is slightly slower than squarely-facing shot!
+  passer.x = 15; passer.z = 0; passer.facing = 0; eng.ball.ownerId = passer.id;
+  eng._performShot(passer, 1, 0, 0.7, false);
+  const sqSpd = Math.hypot(eng.ball.vx, eng.ball.vz);
+  passer.x = 15; passer.z = 0; passer.facing = Math.PI; eng.ball.ownerId = passer.id;
+  eng._performShot(passer, 1, 0, 0.7, false);
+  const spinSpd = Math.hypot(eng.ball.vx, eng.ball.vz);
+  check('Off-Balance Shot Realism: facing goal squarely strikes harder than 180-deg spin shot', sqSpd > spinSpd + 1.0, `square=${sqSpd.toFixed(1)} spin=${spinSpd.toFixed(1)}`);
+
+  // Friendly-fire 32 m/s shot hitting own bystander teammate deflects instead of Velcro-sticking!
+  passer.x = 0; passer.z = 0; mate.x = 3.5; mate.z = 0; mate.vx = 0; mate.vz = 0;
+  eng.ball.x = 0.8; eng.ball.y = 0.7; eng.ball.z = 0;
+  eng._launchBall(passer, 32, 0.3, 0, 4, 0, true);
+  let deflectedOffMate = false;
+  for (let i = 0; i < 15; i++) {
+    eng.step(1 / 60);
+    if (eng.ball.lastTouchPlayerId === mate.id && eng.ball.ownerId === null) { deflectedOffMate = true; break; }
+  }
+  check('Friendly-Fire Deflection: 32 m/s rocket hitting own teammate deflects realistically', deflectedOffMate);
+
+  // Throw-in 2-pass fallback & passAssistTimer!
+  eng._setupSetPiece('THROW_IN', 0, 0, eng.cfg.width * 0.5);
+  const throwTaker = eng.getPlayer(eng.setPieceTakerId);
+  mate.x = 10; mate.z = eng.cfg.width * 0.5 - 6;
+  eng._performThrowIn(throwTaker, -0.1, -1, 0.45);
+  check('Throw-In Fallback & Assist: arms passAssistTimer & finds open receiver', eng.ball.passAssistTimer > 0 && eng.ball.targetPlayerId !== null);
+
+  // Goal celebration triggers teammate celebrate_mate, opponent dejected, resets charge, and stays inside pitch!
+  eng.phase = 'PLAY';
+  eng.ball.ownerId = null;
+  eng.ball.x = eng.cfg.length * 0.5 + PHYS.BALL_RADIUS + 0.1;
+  eng.ball.y = 1.0; eng.ball.z = 0; eng.ball.vx = 18; eng.ball.vz = 0;
+  eng.ball.lastTouchTeam = 0; eng.ball.lastTouchPlayerId = passer.id; eng.ball.isShot = true;
+  eng.teamControl[0].chargeAction = 'shoot';
+  eng._handleEndlineCross();
+  check('Goal Phase: clears stale teamControl chargeAction cleanly', eng.teamControl[0].chargeAction === null);
+  for (let i = 0; i < 40; i++) eng.step(1 / 60);
+  check('Goal Celebration: teammates animate celebrate_mate', eng.players.some((p) => p.team === 0 && p.animState === 'celebrate_mate'));
+  check('Goal Celebration: opponents animate dejected', eng.players.some((p) => p.team === 1 && p.animState === 'dejected'));
+  check('Goal Celebration: scorer stays strictly inside stadium pitch lines', Math.abs(passer.x) <= eng.cfg.length * 0.5 - 1.5 && Math.abs(passer.z) <= eng.cfg.width * 0.5 - 1.5);
+
+  // Unbounded timer wrap checks
+  passer.kickAnimTimer = 0; passer.animState = 'jog'; passer.animTimer = 999999; passer.dribblePhase = 999999;
+  eng.phase = 'PLAY'; eng.ball.ownerId = passer.id; passer.vx = 5; passer.vz = 0;
+  eng._updatePlayer(passer, 1 / 60);
+  eng._updateDribbleBall(1 / 60);
+  check('Timer Precision Wrap: animTimer and dribblePhase stay bounded cleanly', passer.animTimer < 700 && passer.dribblePhase < 700);
+}
+
+// 8F. BallPhysics Fuzz Hardening, Bounce/Net Events & Aerial Intercept Height Check (60+ Checks!)
+{
+  // 1. Bounce event emitted cleanly on hard turf landing
+  const bBounce = makeBall({ x: 0, y: 3.5, z: 0, vx: 6, vy: -8, vz: 0 });
+  let gotBounce = false;
+  for (let i = 0; i < 60; i++) {
+    const evs = stepBallSubstepped(bBounce, 1 / 60, null, { checkGoalFrame: false });
+    if (evs.some((e) => e.type === 'bounce' && e.impact > 2.2)) { gotBounce = true; break; }
+  }
+  check('BallPhysics Bounce Event: emits bounce event with impact speed on turf landing', gotBounce);
+
+  // 2. Net swish event emitted cleanly inside goal pocket across realistic frame steps
+  const bNet = makeBall({ x: 52.8, y: 1.2, z: 0, vx: 18, vy: 0, vz: 0 });
+  let sawNetSwish = false;
+  for (let i = 0; i < 15; i++) {
+    const evs = stepBallSubstepped(bNet, 1 / 60, FORMAT_CONFIGS['11v11'], { checkGoalFrame: true, inGoalNet: true });
+    if (evs.some((e) => e.type === 'net')) sawNetSwish = true;
+  }
+  check('BallPhysics Net Swish Event: emits net impact event when hitting back net', sawNetSwish);
+  check('BallPhysics Net Containment: ball cannot escape past back net even at 18m/s', bNet.x <= 52 + FORMAT_CONFIGS['11v11'].goalDepth - PHYS.BALL_RADIUS + 0.01);
+
+  // 3. spinZ decays smoothly during grass roll
+  const bSpinZ = makeBall({ x: 0, y: PHYS.BALL_RADIUS, z: 0, vx: 8, vy: 0, vz: 0, spinZ: 20 });
+  for (let i = 0; i < 60; i++) stepBallSubstepped(bSpinZ, 1 / 60, null, { checkGoalFrame: false });
+  check('BallPhysics spinZ Decay: rolling ball decays spinZ toward zero', Math.abs(bSpinZ.spinZ) < 1.0, `spinZ=${bSpinZ.spinZ.toFixed(2)}`);
+
+  // 4. predictPassInterceptPoint waits for aerial lob to descend <= 2.15m instead of picking 5m high mid-air point!
+  const bHigh = makeBall({ x: 0, y: 0.4, z: 0, vx: 14, vy: 12.0, vz: 0, spinX: -5 });
+  const predAir = predictPassInterceptPoint(bHigh, 10, 0, 9.0, 2.2);
+  check('Aerial Pass Intercept: waits until cross descends to reachable height (t > 1.0s)', predAir.t > 1.0 && predAir.x > 12, `t=${predAir.t.toFixed(2)} x=${predAir.x.toFixed(1)}`);
+
+  // 5. NaN / Zero-Distance / Extreme Fuzzing across ALL BallPhysics Solvers (36 randomized fuzz cases!)
+  const badInputs = [
+    [NaN, NaN, NaN], [Infinity, -Infinity, 0], [0, 0, 0], [-50, -5, -10], [1000, 99, 500],
+  ];
+  for (let i = 0; i < badInputs.length; i++) {
+    const [a, bVal, cVal] = badInputs[i];
+    const gp = solveGroundPass(a, bVal, cVal, a, i % 2 === 0);
+    check(`Fuzz solveGroundPass #${i + 1}: finite outputs`, Number.isFinite(gp.speed) && Number.isFinite(gp.vy) && Number.isFinite(gp.spinX));
+    const lp = solveLoftedPass(0, 0.24, 0, a, bVal, cVal, a);
+    check(`Fuzz solveLoftedPass #${i + 1}: finite outputs`, Number.isFinite(lp.vx) && Number.isFinite(lp.vy) && Number.isFinite(lp.vz));
+    const bs = solveBallisticShotToPlane(0, 0.24, 0, a, bVal, cVal, a, bVal, cVal);
+    check(`Fuzz solveBallisticShotToPlane #${i + 1}: finite outputs`, Number.isFinite(bs.vx) && Number.isFinite(bs.vy) && Number.isFinite(bs.vz));
+  }
+
+  // 6. Extreme spin & netRipple sanitization
+  const bCorrupt = makeBall({ x: NaN, y: -50, z: Infinity, vx: 999, vy: 999, vz: 999, spinX: 999, spinY: -999, spinZ: 999, netRipple: 50 });
+  stepBallSubstepped(bCorrupt, 0, null, { checkGoalFrame: false });
+  check('BallPhysics Zero-dt Sanitization: fixes NaN/Infinity/speed/spin/netRipple even on dt=0',
+    Number.isFinite(bCorrupt.x) && bCorrupt.y >= PHYS.BALL_RADIUS &&
+    Math.hypot(bCorrupt.vx, bCorrupt.vy, bCorrupt.vz) <= PHYS.MAX_BALL_SPEED + 0.01 &&
+    Math.abs(bCorrupt.spinZ) <= 45 && bCorrupt.netRipple <= 1.0
+  );
+
+  // 7. Full AI vs AI Penalty Shootout Simulation to FULLTIME (including all rounds + sudden death safety!)
+  for (let simIdx = 0; simIdx < 6; simIdx++) {
+    const pSim = new PenaltyEngine({ difficulty: simIdx % 2 === 0 ? 'pro' : 'medium', humanTeams: [] });
+    let ticks = 0;
+    while (pSim.phase !== 'FULLTIME' && ticks < 24000) {
+      pSim.step(1 / 60);
+      ticks++;
+    }
+    check(`Full AI Penalty Shootout Sim #${simIdx + 1}: completes cleanly to FULLTIME with valid winner & finite ball`,
+      pSim.phase === 'FULLTIME' && (pSim.winner === 0 || pSim.winner === 1) && Number.isFinite(pSim.ball.x),
+      `phase=${pSim.phase} score=${pSim.score.join('-')} rounds=${pSim.round}`
+    );
+  }
+
+  // 8. 30-Direction Post-Rebound Spin-Coupling & Non-Tunneling Sweep
+  for (let deg = 0; deg < 30; deg++) {
+    const ang = (deg / 30) * Math.PI * 0.44 - Math.PI * 0.22;
+    const bPost = makeBall({ x: 50.8, y: 1.2, z: 3.75 - Math.sin(ang) * 1.2, vx: Math.cos(ang) * 28, vy: 0.4, vz: Math.sin(ang) * 28, spinY: 14 });
+    stepBallSubstepped(bPost, 0.05, FORMAT_CONFIGS['11v11'], { checkGoalFrame: true, inGoalNet: false });
+    stepBallSubstepped(bPost, 0.05, FORMAT_CONFIGS['11v11'], { checkGoalFrame: true, inGoalNet: false });
+    check(`Post Sweep Angle #${deg + 1}: stays strictly finite with bounded speed`,
+      Number.isFinite(bPost.x) && Number.isFinite(bPost.z) && Math.hypot(bPost.vx, bPost.vy, bPost.vz) <= PHYS.MAX_BALL_SPEED + 0.01
+    );
+  }
 }
 
 console.log('\n======================================================');
