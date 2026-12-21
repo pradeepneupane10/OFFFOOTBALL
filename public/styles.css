@@ -644,9 +644,9 @@ kbd {
 .hud-top-actions {
   position: fixed;
   top: 16px;
-  right: 18px;
+  right: 16px;
   display: flex;
-  gap: 8px;
+  gap: 6px;
   pointer-events: auto;
 }
 .hud-btn {
@@ -654,8 +654,8 @@ kbd {
   color: #e2e8f0;
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 8px;
-  padding: 7px 11px;
-  font-size: 12px;
+  padding: 6px 9px;
+  font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -1172,13 +1172,14 @@ kbd {
 }
 
 .pen-role-banner {
-  margin-top: 12px;
-  padding: 10px 22px;
-  border-radius: 12px;
-  background: rgba(7, 13, 25, 0.86);
+  margin-top: 8px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(7, 13, 25, 0.78);
   border: 1.5px solid var(--accent);
   text-align: center;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(6px);
 }
 .pen-role-banner.is-gk {
   border-color: #38bdf8;
@@ -1187,15 +1188,15 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
 }
 .pen-role-title {
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 0.3px;
 }
 .pen-timer {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 900;
   padding: 2px 8px;
   border-radius: 999px;
@@ -1204,8 +1205,8 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 .pen-role-sub {
-  margin-top: 4px;
-  font-size: 12px;
+  margin-top: 2px;
+  font-size: 10.5px;
   color: #cbd5e1;
 }
 
@@ -1246,17 +1247,17 @@ kbd {
   transition: width 0.04s linear;
 }
 
-@media (max-width: 1020px) {
+@media (max-width: 1140px) {
   .scorebug {
-    transform: scale(0.82);
+    transform: scale(0.80);
     transform-origin: top left;
   }
   .hud-top-actions {
-    transform: scale(0.82);
+    transform: scale(0.80);
     transform-origin: top right;
   }
   .pen-tracker-card {
-    margin-top: 56px;
+    margin-top: 52px;
   }
   .hud-key-hint {
     display: none;

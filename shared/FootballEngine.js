@@ -119,6 +119,7 @@ export class FootballEngine {
       passGraceTimer: 0,
       targetPlayerId: null,
       passTargetTimer: 0,
+      passAssistTimer: 0,
       pendingOffsideId: null,
       pendingOffsideX: 0,
       pendingOffsideZ: 0,
@@ -138,6 +139,7 @@ export class FootballEngine {
       teamId,
       activeId: null,
       nextSwitchId: null,
+      passPreviewId: null,
       input: {
         mx: 0,
         mz: 0,
@@ -308,6 +310,7 @@ export class FootballEngine {
     b.passGraceTimer = 0;
     b.targetPlayerId = null;
     b.passTargetTimer = 0;
+    b.passAssistTimer = 0;
     b.pendingOffsideId = null;
     b.isShot = false;
     b.shotTeam = -1;
@@ -664,6 +667,9 @@ export class FootballEngine {
         this.ball.targetPlayerId = null;
       }
     }
+    if (this.ball.passAssistTimer > 0) {
+      this.ball.passAssistTimer = Math.max(0, this.ball.passAssistTimer - dt);
+    }
 
     const owner = this.getPlayer(this.ball.ownerId);
     if (owner) {
@@ -813,10 +819,23 @@ export class FootballEngine {
     }
 
     const weHaveBall = owner && owner.team === teamId;
+    const distActiveBall = hypot2(this.ball.x - active.x, this.ball.z - active.z);
     const ballComingToActive =
       !owner &&
-      hypot2(this.ball.x - active.x, this.ball.z - active.z) < 9.5 &&
-      (this.ball.targetPlayerId === active.id || this.ball.lastTouchTeam === teamId);
+      (distActiveBall < 3.0 ||
+        (distActiveBall < 12.0 && (this.ball.targetPlayerId === active.id || this.ball.lastTouchTeam === teamId)));
+
+    // Compute live Pass Target preview ring whenever your player holds the ball!
+    if (weHaveBall && owner.id === active.id) {
+      const dirLen = hypot2(inp.mx, inp.mz);
+      const ax = dirLen > 0.15 ? inp.mx / dirLen : Math.cos(active.facing);
+      const az = dirLen > 0.15 ? inp.mz / dirLen : Math.sin(active.facing);
+      const previewPower = tc.chargeAction ? clamp(tc.chargeTime / 0.65, 0.2, 1.0) : 0.38;
+      const previewMate = this._findBestPassTarget(active, ax, az, previewPower, tc.chargeAction === 'through');
+      tc.passPreviewId = previewMate ? previewMate.id : null;
+    } else {
+      tc.passPreviewId = null;
+    }
 
     if (tc.bufferedKick && this.simTime > tc.bufferedKick.expiresAt) {
       tc.bufferedKick = null;
@@ -929,71 +948,84 @@ export class FootballEngine {
     }
   }
 
-  // === REALISTIC PASSING PHYSICS (Exact Grass Energy Solver + Spin + Body Angle + Curve!) ===
+  _findBestPassTarget(player, ax, az, power, isThrough = false) {
+    const teamPlayers = this.getTeamPlayers(player.team);
+    const desiredDist = isThrough ? 11 + power * 26 : 6.0 + power * 26;
+
+    const scoreCandidate = (minDot) => {
+      let bestTarget = null;
+      let bestScore = -Infinity;
+      for (const mate of teamPlayers) {
+        if (mate.id === player.id) continue;
+        const dx = mate.x - player.x;
+        const dz = mate.z - player.z;
+        const dist = hypot2(dx, dz);
+        if (dist < 2.0 || dist > 60) continue;
+
+        const dot = (dx / dist) * ax + (dz / dist) * az;
+        if (dot < minDot) continue;
+
+        // Penalize passing lanes directly blocked by an opposing defender
+        let lanePenalty = 0;
+        for (const opp of this.getTeamPlayers(1 - player.team)) {
+          const odx = opp.x - player.x;
+          const odz = opp.z - player.z;
+          const proj = (odx * dx + odz * dz) / (dist * dist);
+          if (proj > 0.12 && proj < 0.88) {
+            const perp = Math.abs(odx * (-dz / dist) + odz * (dx / dist));
+            if (perp < 1.35) lanePenalty += 0.50;
+          }
+        }
+
+        const distPenalty = Math.abs(dist - desiredDist) * 0.038;
+        const forwardBonus = isThrough ? ((mate.x - player.x) * this.attackDir(player.team) > 0 ? 0.65 : -0.45) : 0;
+        const gkAvoid = mate.role === 'GK' && isThrough ? -2.0 : 0;
+        const score = dot * 2.8 - distPenalty + forwardBonus - lanePenalty + gkAvoid;
+        if (score > bestScore) {
+          bestScore = score;
+          bestTarget = mate;
+        }
+      }
+      return bestTarget;
+    };
+
+    // Pass 1: crisp intended aim cone (~±78 deg); Pass 2 fallback: wider cone (~±115 deg) so taps NEVER whiff into empty grass!
+    return scoreCandidate(0.20) || scoreCandidate(-0.42);
+  }
+
+  // === REALISTIC PASSING PHYSICS (Exact Grass Energy Solver + Receiver Auto-Meet Assist!) ===
   _performPass(player, aimX, aimZ, power, isThrough = false, isThrow = false) {
     if (isThrow) {
       this._performThrowIn(player, aimX, aimZ, power);
       return;
     }
 
-    const teamPlayers = this.getTeamPlayers(player.team);
-    const desiredDist = isThrough ? 11 + power * 26 : 5.5 + power * 27;
+    const desiredDist = isThrough ? 11 + power * 26 : 6.0 + power * 26;
     const aimLen = hypot2(aimX, aimZ) || 1;
     const ax = aimX / aimLen;
     const az = aimZ / aimLen;
 
-    let bestTarget = null;
-    let bestScore = -Infinity;
-
-    for (const mate of teamPlayers) {
-      if (mate.id === player.id) continue;
-      const dx = mate.x - player.x;
-      const dz = mate.z - player.z;
-      const dist = hypot2(dx, dz);
-      if (dist < 2.2 || dist > 58) continue;
-
-      const dot = (dx / dist) * ax + (dz / dist) * az;
-      if (dot < 0.25) continue;
-
-      // Penalize passing lanes directly blocked by an opposing defender!
-      let lanePenalty = 0;
-      for (const opp of this.getTeamPlayers(1 - player.team)) {
-        const odx = opp.x - player.x;
-        const odz = opp.z - player.z;
-        const proj = (odx * dx + odz * dz) / (dist * dist);
-        if (proj > 0.12 && proj < 0.88) {
-          const perp = Math.abs(odx * (-dz / dist) + odz * (dx / dist));
-          if (perp < 1.35) lanePenalty += 0.55;
-        }
-      }
-
-      const distPenalty = Math.abs(dist - desiredDist) * 0.042;
-      const forwardBonus = isThrough ? ((mate.x - player.x) * this.attackDir(player.team) > 0 ? 0.65 : -0.45) : 0;
-      const gkAvoid = mate.role === 'GK' && isThrough ? -2.0 : 0;
-      const score = dot * 2.5 - distPenalty + forwardBonus - lanePenalty + gkAvoid;
-      if (score > bestScore) {
-        bestScore = score;
-        bestTarget = mate;
-      }
-    }
+    const bestTarget = this._findBestPassTarget(player, ax, az, power, isThrough);
 
     const halfLen = this.cfg.length * 0.5;
     const halfWid = this.cfg.width * 0.5;
     let tx, tz;
     if (bestTarget) {
       const rawDist = hypot2(bestTarget.x - player.x, bestTarget.z - player.z);
-      const roughTime = clamp(rawDist / (11 + rawDist * 0.45 + power * 6), 0.18, 1.45);
-      const leadMult = isThrough ? 0.95 : 0.42;
+      const roughTime = clamp(rawDist / (13 + rawDist * 0.45 + power * 6), 0.16, 1.35);
+      const leadMult = isThrough ? 0.88 : 0.32;
       const throughSpace = isThrough ? this.attackDir(player.team) * (2.6 + power * 5.2) : 0;
       tx = clamp(bestTarget.x + bestTarget.vx * roughTime * leadMult + throughSpace, -halfLen + 2.2, halfLen - 2.2);
       tz = clamp(bestTarget.z + bestTarget.vz * roughTime * leadMult, -halfWid + 1.8, halfWid - 1.8);
       this.ball.targetPlayerId = bestTarget.id;
-      this.ball.passTargetTimer = clamp(roughTime + 0.85, 0.9, 2.4);
+      this.ball.passTargetTimer = clamp(roughTime + 0.95, 1.0, 2.5);
+      this.ball.passAssistTimer = clamp(roughTime + 0.25, 0.35, 1.15);
     } else {
       tx = clamp(player.x + ax * desiredDist, -halfLen + 1.5, halfLen - 1.5);
       tz = clamp(player.z + az * desiredDist, -halfWid + 1.5, halfWid - 1.5);
       this.ball.targetPlayerId = null;
       this.ball.passTargetTimer = 0;
+      this.ball.passAssistTimer = 0;
     }
 
     // Position ball cleanly at kicking foot contact point outside player's body
@@ -1158,9 +1190,11 @@ export class FootballEngine {
       tz = clamp(bestTarget.z + bestTarget.vz * 0.85, -halfWid + 2.0, halfWid - 2.0);
       this.ball.targetPlayerId = bestTarget.id;
       this.ball.passTargetTimer = 2.4;
+      this.ball.passAssistTimer = 1.4;
     } else {
       this.ball.targetPlayerId = null;
       this.ball.passTargetTimer = 0;
+      this.ball.passAssistTimer = 0;
     }
 
     const kickAngle = Math.atan2(tz - player.z, tx - player.x);
@@ -1510,6 +1544,20 @@ export class FootballEngine {
         const speed = this._getPlayerSpeed(p, sprinting);
         desiredVx = nx * speed;
         desiredVz = nz * speed;
+      }
+
+      // FIFA / eFootball Pass-Receive Auto-Meet Assist!
+      // Prevents the newly-switched receiver from accidentally running AWAY from your own pass
+      // while your finger/thumb is still holding your previous movement direction!
+      if (this.ball.ownerId === null && this.ball.targetPlayerId === p.id && this.ball.passAssistTimer > 0) {
+        const intercept = predictPassInterceptPoint(this.ball, p.x, p.z, this._getPlayerSpeed(p, true), 1.2);
+        const assistMove = this._steerToward(p, intercept.x, intercept.z, true);
+        // Strong 80% lock onto ball intercept, 20% player micro-adjustment (Super Cancel with Sprint+Finesse!)
+        if (!(inp.sprint && inp.finesse)) {
+          desiredVx = assistMove.vx * 0.82 + desiredVx * 0.18;
+          desiredVz = assistMove.vz * 0.82 + desiredVz * 0.18;
+          sprinting = assistMove.sprint || sprinting;
+        }
       }
     } else {
       const aiMove = this._computeOutfieldAIMove(p, dt);
@@ -2430,12 +2478,14 @@ export class FootballEngine {
         {
           activeId: this.teamControl[0].activeId,
           nextSwitchId: this.teamControl[0].nextSwitchId,
+          passPreviewId: this.teamControl[0].passPreviewId,
           chargeAction: this.teamControl[0].chargeAction,
           charge: clamp(this.teamControl[0].chargeTime / 0.65, 0, 1),
         },
         {
           activeId: this.teamControl[1].activeId,
           nextSwitchId: this.teamControl[1].nextSwitchId,
+          passPreviewId: this.teamControl[1].passPreviewId,
           chargeAction: this.teamControl[1].chargeAction,
           charge: clamp(this.teamControl[1].chargeTime / 0.65, 0, 1),
         },

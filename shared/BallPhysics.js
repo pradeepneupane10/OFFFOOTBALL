@@ -414,25 +414,22 @@ export function stepBallSubstepped(b, dt, pitch, options = {}, onSubstep = null)
  */
 export function solveGroundPass(dist, power, passRating = 80, stylePassMult = 1.0, isThrough = false) {
   const d = clamp(dist, 1.5, 65);
-  // Target arrival speed: soft cushioned 3.4 m/s for short passes, crisper 6.5-8.5 m/s for long driven passes or through balls
-  const ratingBonus = 0.94 + (passRating / 100) * 0.12;
+  // Crisp FIFA/eFootball turf pass pacing: brisk arrival so tiki-taka feels snappy & responsive!
+  const ratingBonus = 0.96 + (passRating / 100) * 0.12;
   const arrivalSpeed = isThrough
-    ? clamp(4.8 + power * 4.4, 4.2, 9.5)
-    : clamp(3.0 + power * 4.2 + (d > 22 ? 1.4 : 0), 2.8, 8.6);
+    ? clamp(5.4 + power * 3.8, 5.0, 9.4)
+    : clamp(4.2 + power * 3.5 + (d > 20 ? 0.9 : 0), 4.0, 8.4);
 
   // Analytical energy integral of rolling deceleration (v0^2 = v_arr^2 + 2 * a_eff * d)
   const avgDecel = PHYS.GRASS_ROLL_DECEL + PHYS.GRASS_VISCOUS * (arrivalSpeed + Math.sqrt(d) * 1.15);
   let v0 = Math.sqrt(arrivalSpeed * arrivalSpeed + 2 * avgDecel * d);
 
-  // Subtle power-bar control feel (tapping gently softens pass slightly; charging hard drives a crisp fizzed pass)
-  const powerFeel = isThrough ? (0.94 + power * 0.22) : (0.90 + power * 0.24);
-  v0 = clamp(v0 * powerFeel * ratingBonus * stylePassMult, 7.5, 31.5);
+  const powerFeel = isThrough ? (0.95 + power * 0.13) : (0.94 + power * 0.11);
+  v0 = clamp(v0 * powerFeel * ratingBonus * stylePassMult, 10.2, 30.5);
 
-  // Realistic ground-pass ballistics:
-  // - Pure smooth grass roll (vy = 0.08..0.28 only for long driven 25m+ passes, ZERO hop on short passes!)
-  // - Slight driven backspin on crisp passes so ball skims cleanly and cushions nicely on first touch!
-  const vy = d > 22 && power > 0.55 ? clamp((d - 20) * 0.035 * power, 0.05, 0.95) : 0.0;
-  const spinX = d > 12 ? -clamp(3.0 + power * 5.0, 2.0, 9.0) : (v0 / PHYS.BALL_RADIUS) * 0.65;
+  // Pure smooth grass roll (ZERO bunny-hop on short/medium passes!) + subtle driven backspin
+  const vy = d > 24 && power > 0.6 ? clamp((d - 22) * 0.03 * power, 0.05, 0.85) : 0.0;
+  const spinX = d > 12 ? -clamp(3.0 + power * 4.5, 2.0, 8.5) : (v0 / PHYS.BALL_RADIUS) * 0.7;
 
   return { speed: v0, vy, spinX };
 }

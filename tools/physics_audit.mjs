@@ -948,6 +948,79 @@ for (const styleKey of Object.keys(PLAY_STYLES)) {
   check(`Speed & Stamina Guard (${styleKey}): bounded strictly within [3.5, 13.5]`, spdLow >= 3.5 && spdHigh <= 13.5 && spdHigh > spdLow);
 }
 
+// 7P. EA FC / eFootball Passing Assist, Auto-Meet Receiver Lock & Live passPreviewId (8 Checks!)
+{
+  const eng = new FootballEngine({ format: '5v5', humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const home = eng.getTeamPlayers(0).filter((p) => p.role !== 'GK');
+  const passer = home[0];
+  const receiver = home[1];
+  // Clear all other players away so we isolate exact passing & receiver behavior
+  for (const p of eng.players) {
+    if (p.id !== passer.id && p.id !== receiver.id) {
+      p.x = p.team === 0 ? -34 : 34;
+      p.z = p.id % 2 === 0 ? 22 : -22;
+      p.vx = 0; p.vz = 0;
+    }
+  }
+  passer.x = -4; passer.z = 0; passer.facing = 0; passer.vx = 0; passer.vz = 0;
+  receiver.x = 12; receiver.z = 0; receiver.facing = Math.PI; receiver.vx = 0; receiver.vz = 0;
+  eng.ball.ownerId = passer.id;
+  eng.ball.x = passer.x + 0.6; eng.ball.z = 0; eng.ball.y = PHYS.BALL_RADIUS;
+  eng.teamControl[0].activeId = passer.id;
+
+  // Step 1: Live passPreviewId populates in snapshot while holding ball
+  eng.setTeamInput(0, { mx: 1, mz: 0 });
+  eng.step(1 / 60);
+  const snap0 = eng.getSnapshot();
+  check('Pass Preview: live passPreviewId locks onto aimed teammate before kick', snap0.control[0].passPreviewId === receiver.id, `preview=${snap0.control[0].passPreviewId} expected=${receiver.id}`);
+
+  // Step 2: Press & release Space WHILE CONTINUING TO HOLD D (+X) — receiver MUST NOT run away from the pass!
+  eng.setTeamInput(0, { mx: 1, mz: 0, passBtn: true });
+  for (let i = 0; i < 6; i++) eng.step(1 / 60);
+  eng.setTeamInput(0, { mx: 1, mz: 0, passBtn: false }); // still holding D (+X) after releasing pass!
+  eng.step(1 / 60);
+  check('Pass Auto-Meet: arms passAssistTimer & switches active player to receiver', eng.ball.passAssistTimer > 0.3 && eng.ball.targetPlayerId === receiver.id, `assist=${eng.ball.passAssistTimer.toFixed(2)}`);
+
+  let received = false;
+  for (let i = 0; i < 120; i++) {
+    eng.setTeamInput(0, { mx: 1, mz: 0 }); // human keeps holding right the ENTIRE time!
+    eng.step(1 / 60);
+    if (eng.ball.ownerId === receiver.id) {
+      received = true;
+      break;
+    }
+  }
+  check('Pass Auto-Meet: receiver cleanly traps pass even while player keeps holding forward movement key', received, `ownerId=${eng.ball.ownerId} expected=${receiver.id}`);
+
+  // Step 3: 2-Pass Fallback Cone Search — slight oblique aim (80 deg off) still finds teammate instead of kicking into empty grass!
+  passer.x = 0; passer.z = 0; passer.facing = 0;
+  receiver.x = 2; receiver.z = 12; receiver.vx = 0; receiver.vz = 0;
+  eng.ball.ownerId = passer.id;
+  const fallbackTarget = eng._findBestPassTarget(passer, 1, 0, 0.35, false);
+  check('Pass 2-Pass Fallback: finds open teammate even when stick aim is slightly off-axis', fallbackTarget && fallbackTarget.id === receiver.id, `got=${fallbackTarget?.id}`);
+
+  // Step 4: Super Cancel (Sprint + Finesse) cleanly overrides Pass Auto-Meet!
+  passer.x = -6; passer.z = 0; receiver.x = 12; receiver.z = 0;
+  eng.ball.ownerId = passer.id;
+  eng._performPass(passer, 1, 0, 0.4, false, false);
+  eng.setTeamInput(0, { mx: 0, mz: 1, sprint: true, finesse: true });
+  eng.step(1 / 60);
+  check('Pass Super-Cancel: Sprint + Finesse allows manual override of auto-meet steering', receiver.vz > 0.5, `vz=${receiver.vz.toFixed(2)}`);
+
+  // Step 5: Snappy ground pass launches briskly (speed >= 10.0 m/s)
+  const shortPass = solveGroundPass(8, 0.35);
+  const longPass = solveGroundPass(28, 0.85);
+  check('Snappy Turf Pass: short 8m pass launches briskly (>=10m/s)', shortPass.speed >= 10.0, `speed=${shortPass.speed.toFixed(2)}`);
+  check('Snappy Turf Pass: long 28m driven pass launches fast (>=19m/s)', longPass.speed >= 19.0, `speed=${longPass.speed.toFixed(2)}`);
+  check('Snappy Turf Pass: passPreviewId clears cleanly when opponent holds ball', (() => {
+    const opp = eng.players.find((p) => p.team === 1 && p.role !== 'GK');
+    eng.ball.ownerId = opp.id;
+    eng.step(1 / 60);
+    return eng.getSnapshot().control[0].passPreviewId === null;
+  })());
+}
+
 console.log('\n======================================================');
 console.log(`  OFFICE FC 26 PHYSICS AUDIT: ${passed} PASSED / ${failed} FAILED (Total: ${passed + failed})`);
 console.log('======================================================');
