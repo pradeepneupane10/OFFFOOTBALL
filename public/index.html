@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OfficeFC 26 — 3D Office Wi-Fi Football</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <!-- Local Three.js Import Map (works 100% offline on Office Wi-Fi!) -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Fullscreen 3D WebGL Stadium Canvas -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Crisp HTML Colleague Nameplates projected over 3D players -->
+  <div id="nameplate-layer"></div>
+
+  <!-- Toast Notifications -->
+  <div id="toast-msg" class="toast"></div>
+
+  <!-- ================= MAIN MENU ================= -->
+  <div id="screen-menu" class="overlay-screen">
+    <div class="menu-shell">
+      <header class="brand-header">
+        <div class="brand-badge">
+          <span class="brand-accent">OFFICE</span>FC <span class="brand-year">26</span>
+        </div>
+        <div class="brand-meta">
+          <span id="gamepad-badge" class="pill-badge">⌨ Keyboard + Gamepad Ready</span>
+          <span class="pill-badge lan-pill">Office Wi-Fi: <strong id="menu-lan-url">localhost:3000</strong></span>
+        </div>
+      </header>
+
+      <div class="menu-grid">
+        <!-- Left Panel: Match Setup & Teams -->
+        <section class="glass-card">
+          <div class="card-title-row">
+            <h2>Match Setup</h2>
+            <button id="btn-open-editor" class="btn-chip">✎ Customize Office Teams</button>
+          </div>
+
+          <div class="team-versus-box">
+            <div class="team-pick">
+              <label>Home Team (You)</label>
+              <div class="team-select-row">
+                <span id="swatch-home" class="kit-swatch"></span>
+                <select id="sel-home-team"></select>
+                <button id="btn-edit-home" class="btn-icon" title="Edit Home Team">✎</button>
+              </div>
+            </div>
+            <div class="vs-badge">VS</div>
+            <div class="team-pick">
+              <label>Away Team (AI / Rival)</label>
+              <div class="team-select-row">
+                <span id="swatch-away" class="kit-swatch"></span>
+                <select id="sel-away-team"></select>
+                <button id="btn-edit-away" class="btn-icon" title="Edit Away Team">✎</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="field">
+              <label for="opt-format">Match Format</label>
+              <select id="opt-format">
+                <option value="5v5">5v5 Office Arena (Fast)</option>
+                <option value="7v7">7v7 Championship</option>
+                <option value="11v11" selected>11v11 Full Stadium (All 22 Legends)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="opt-half-len">Half Length</label>
+              <select id="opt-half-len">
+                <option value="90">1.5 min halves (Quick)</option>
+                <option value="120" selected>2 min halves (Standard)</option>
+                <option value="180">3 min halves</option>
+                <option value="240">4 min halves</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="opt-difficulty">AI Difficulty</label>
+              <select id="opt-difficulty">
+                <option value="easy">Casual (Easy)</option>
+                <option value="medium" selected>Semi-Pro (Balanced)</option>
+                <option value="pro">World Class (Pro)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="opt-stadium-time">Stadium Lighting</label>
+              <select id="opt-stadium-time">
+                <option value="night" selected>Night Floodlights</option>
+                <option value="day">Sunny Afternoon</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="cta-row">
+            <button id="btn-play-solo" class="btn btn-primary btn-lg">▶ Quick Match vs AI</button>
+          </div>
+        </section>
+
+        <!-- Right Panel: Office Wi-Fi Multiplayer & Controls -->
+        <section class="glass-card">
+          <h2>Play With Office Colleagues</h2>
+          <p class="muted-text">
+            Play 1v1 on separate laptops over office Wi-Fi — no downloads or installs needed!
+          </p>
+
+          <div class="field">
+            <label for="my-player-name">Your Name</label>
+            <input id="my-player-name" type="text" placeholder="e.g. Om, Rahul, Priya..." value="Om" maxlength="18" />
+          </div>
+
+          <button id="btn-host-room" class="btn btn-accent btn-full">🏟 Host Office Wi-Fi Match</button>
+
+          <div class="divider"><span>OR JOIN A COLLEAGUE</span></div>
+
+          <div class="join-row">
+            <input id="join-room-code" type="text" placeholder="4-LETTER CODE" maxlength="4" />
+            <button id="btn-join-room" class="btn btn-secondary">Join Room</button>
+          </div>
+
+          <div class="controls-mini">
+            <h3>Controls (Keyboard or Xbox/PS Gamepad)</h3>
+            <div class="keys-grid">
+              <div><kbd>WASD</kbd> / <kbd>Arrows</kbd> Move</div>
+              <div><kbd>Shift</kbd> Sprint</div>
+              <div><kbd>Space</kbd> / <kbd>K</kbd> Pass &amp; Switch</div>
+              <div><kbd>J</kbd> / <kbd>Enter</kbd> Shoot &amp; Tackle</div>
+              <div><kbd>E</kbd> / <kbd>I</kbd> Through Ball / GK Rush</div>
+              <div><kbd>L</kbd> / <kbd>U</kbd> Cross &amp; Slide Tackle</div>
+              <div><kbd>Q</kbd> + <kbd>J</kbd> Finesse Curve Shot</div>
+              <div><kbd>Tab</kbd> Switch &nbsp; <kbd>V</kbd> Camera</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= OFFICE MULTIPLAYER LOBBY ================= -->
+  <div id="screen-lobby" class="overlay-screen hidden">
+    <div class="menu-shell lobby-shell">
+      <header class="brand-header">
+        <div class="brand-badge">OFFICE WI-FI <span class="brand-accent">MATCH LOBBY</span></div>
+        <button id="btn-lobby-leave" class="btn btn-ghost">← Back to Menu</button>
+      </header>
+
+      <div class="invite-banner glass-card">
+        <div class="invite-left">
+          <span class="invite-label">ROOM CODE</span>
+          <div id="lobby-room-code" class="room-code-big">----</div>
+        </div>
+        <div class="invite-mid">
+          <span class="invite-label">SHARE THIS OFFICE WI-FI LINK WITH YOUR COLLEAGUE</span>
+          <div id="lobby-share-url" class="invite-url">http://localhost:3000</div>
+        </div>
+        <button id="btn-copy-link" class="btn btn-accent">📋 Copy Invite Link</button>
+      </div>
+
+      <div class="lobby-slots-grid">
+        <div id="lobby-slot-0" class="glass-card slot-card">
+          <div class="slot-head">
+            <span class="slot-tag">HOME (HOST)</span>
+            <span class="slot-status">WAITING</span>
+          </div>
+          <div class="slot-kit-bar"></div>
+          <h3 class="slot-player">Host</h3>
+          <div class="slot-team">Engineering FC</div>
+          <div class="slot-squad"></div>
+        </div>
+
+        <div id="lobby-slot-1" class="glass-card slot-card">
+          <div class="slot-head">
+            <span class="slot-tag">AWAY (CHALLENGER)</span>
+            <span class="slot-status waiting">WAITING</span>
+          </div>
+          <div class="slot-kit-bar"></div>
+          <h3 class="slot-player">Waiting for Colleague...</h3>
+          <div class="slot-team">Open the link on another laptop</div>
+          <div class="slot-squad"></div>
+        </div>
+      </div>
+
+      <div class="glass-card lobby-footer-bar">
+        <div class="lobby-pick-group">
+          <label>Your Office Team:</label>
+          <select id="lobby-team-select"></select>
+          <button id="btn-lobby-edit-team" class="btn-chip">✎ Edit Names &amp; Kits</button>
+        </div>
+
+        <div class="lobby-settings-inline">
+          <select id="lobby-format">
+            <option value="5v5">5v5 Arena</option>
+            <option value="7v7">7v7 Champ</option>
+            <option value="11v11">11v11 Full</option>
+          </select>
+          <select id="lobby-half-len">
+            <option value="90">1.5m Halves</option>
+            <option value="120">2m Halves</option>
+            <option value="180">3m Halves</option>
+          </select>
+          <select id="lobby-stadium-time">
+            <option value="night">Night</option>
+            <option value="day">Day</option>
+          </select>
+        </div>
+
+        <div class="lobby-actions">
+          <button id="btn-lobby-ready" class="btn btn-primary">I’m Ready!</button>
+          <button id="btn-lobby-start" class="btn btn-accent">Kick Off Match!</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= BROADCAST MATCH HUD ================= -->
+  <div id="hud-root" class="hud-layer hidden">
+    <!-- Top-Left TV Broadcast Scoreboard -->
+    <div class="scorebug">
+      <div class="sb-brand">OFFICE<span>FC</span></div>
+      <div class="sb-team">
+        <span id="hud-home-color" class="sb-kit"></span>
+        <span id="hud-home-short" class="sb-short">LEG</span>
+      </div>
+      <div id="hud-score" class="sb-score">0 - 0</div>
+      <div class="sb-team">
+        <span id="hud-away-short" class="sb-short">ICO</span>
+        <span id="hud-away-color" class="sb-kit"></span>
+      </div>
+      <div class="sb-clock-box">
+        <span id="hud-half" class="sb-half">1ST</span>
+        <span id="hud-clock" class="sb-clock">00:00</span>
+      </div>
+    </div>
+
+    <!-- Top-Right Quick Controls -->
+    <div class="hud-top-actions">
+      <button id="btn-hud-cam" class="hud-btn">🎥 Broadcast Tele</button>
+      <button id="btn-hud-mute" class="hud-btn">🔊 Sound</button>
+      <button id="btn-hud-pause" class="hud-btn">⏸ Pause</button>
+    </div>
+
+    <!-- Set-Piece / Camera Toast Pill -->
+    <div id="hud-setpiece-pill" class="setpiece-pill"></div>
+
+    <!-- Broadcast Goal Celebration Banner -->
+    <div id="hud-goal-banner" class="goal-banner">
+      <div class="goal-flash">GOOOAL!</div>
+      <div id="hud-goal-team" class="goal-team">LEGENDS XI</div>
+      <div id="hud-goal-scorer" class="goal-scorer">Messi #10</div>
+      <div id="hud-goal-meta" class="goal-meta">24' • 108 km/h</div>
+    </div>
+
+    <!-- Commentary Ticker -->
+    <div id="hud-commentary" class="commentary-bar"></div>
+
+    <!-- Bottom-Left Quick Key Hint -->
+    <div class="hud-key-hint">
+      <span><kbd>Space</kbd> Pass/Switch</span>
+      <span><kbd>J</kbd> Shoot/Tackle</span>
+      <span><kbd>E</kbd> Through</span>
+      <span><kbd>L</kbd> Cross/Slide</span>
+      <span><kbd>Q</kbd>+<kbd>J</kbd> Curve</span>
+      <span><kbd>Shift</kbd> Sprint</span>
+    </div>
+
+    <!-- Bottom-Center Live 2D Tactical Pitch Radar -->
+    <div class="radar-wrap">
+      <canvas id="hud-radar" width="210" height="124"></canvas>
+    </div>
+
+    <!-- Bottom-Right Active Colleague Stamina & Power Card -->
+    <div class="player-card">
+      <div class="pc-top">
+        <span id="hud-player-num" class="pc-num">10</span>
+        <span id="hud-player-name" class="pc-name">Messi</span>
+        <span id="hud-player-role" class="pc-role">FWD</span>
+      </div>
+      <div class="pc-meter-row">
+        <span class="pc-lbl">STAMINA</span>
+        <div class="pc-bar"><div id="hud-stamina-fill" class="pc-fill"></div></div>
+      </div>
+      <div class="pc-meter-row">
+        <span id="hud-power-label" class="pc-lbl">POWER</span>
+        <div class="pc-bar"><div id="hud-power-fill" class="pc-fill power-fill"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= CUSTOM OFFICE TEAM EDITOR MODAL ================= -->
+  <div id="modal-editor" class="modal-backdrop hidden">
+    <div class="modal-card editor-modal">
+      <div class="modal-head">
+        <h2>Custom Office Team Editor</h2>
+        <div class="editor-head-actions">
+          <select id="editor-team-select"></select>
+          <button id="btn-add-team" class="btn-chip">+ New Squad</button>
+          <button id="btn-close-editor" class="btn-icon">✕</button>
+        </div>
+      </div>
+
+      <div class="editor-top-grid">
+        <div class="editor-fields">
+          <div class="field-row">
+            <div class="field">
+              <label>Team Name</label>
+              <input id="ed-name" type="text" maxlength="24" />
+            </div>
+            <div class="field short-field">
+              <label>3-Letter Code</label>
+              <input id="ed-short" type="text" maxlength="3" />
+            </div>
+          </div>
+
+          <div class="color-row">
+            <label>Primary Kit <input id="ed-primary" type="color" /></label>
+            <label>Accent <input id="ed-secondary" type="color" /></label>
+            <label>Shorts <input id="ed-shorts" type="color" /></label>
+            <label>GK Kit <input id="ed-gk" type="color" /></label>
+          </div>
+
+          <div class="quick-fill-box">
+            <label>Quick-Fill Office Colleague Names (comma separated):</label>
+            <div class="quick-fill-row">
+              <input id="ed-quick-names" type="text" placeholder="e.g. Vikram, Rohan, Arjun, Priya, Om, Kabir, Sneha..." />
+              <button id="btn-quick-fill" class="btn btn-secondary btn-sm">Apply Names</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="ed-jersey-preview" class="jersey-preview">
+          <div class="jp-shirt">
+            <div class="jp-sleeve-l"></div>
+            <div class="jp-torso">
+              <div class="jp-stripe"></div>
+              <span class="jp-code">ENG</span>
+            </div>
+            <div class="jp-sleeve-r"></div>
+          </div>
+          <div class="jp-shorts"></div>
+        </div>
+      </div>
+
+      <div class="roster-table-wrap">
+        <table class="roster-table">
+          <thead>
+            <tr>
+              <th>Pos</th>
+              <th>Colleague Name</th>
+              <th>#</th>
+              <th>Pace</th>
+              <th>Shoot</th>
+              <th>Pass</th>
+            </tr>
+          </thead>
+          <tbody id="ed-roster-body"></tbody>
+        </table>
+      </div>
+
+      <div class="modal-foot">
+        <span class="muted-text">Players are automatically picked by role for 5v5, 7v7 &amp; 11v11 (all 22 Legends play in 11v11!). Saved automatically.</span>
+        <button id="btn-save-team" class="btn btn-primary">Save Office Team</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= PAUSE MODAL ================= -->
+  <div id="modal-pause" class="modal-backdrop hidden">
+    <div class="modal-card compact-modal">
+      <h2>Match Paused</h2>
+      <div class="controls-list">
+        <div><strong>Move:</strong> WASD / Arrow Keys / Left Stick</div>
+        <div><strong>Sprint:</strong> Shift / RT</div>
+        <div><strong>Pass / Switch Defender:</strong> Space or K / A (Cross)</div>
+        <div><strong>Shoot / Standing Tackle:</strong> J or Enter / B (Circle)</div>
+        <div><strong>Through Ball / GK Rush:</strong> E or I / Y (Triangle)</div>
+        <div><strong>Loft Cross / Slide Tackle:</strong> L or U / X (Square)</div>
+        <div><strong>Finesse Curve Shot:</strong> Hold Q + Shoot / RB + Shoot</div>
+        <div><strong>Force Switch / Camera:</strong> Tab or C / V</div>
+      </div>
+      <div class="modal-btn-stack">
+        <button id="btn-resume" class="btn btn-primary btn-full">Resume Match</button>
+        <button id="btn-quit-match" class="btn btn-ghost btn-full">Exit to Main Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= FULL-TIME STATS MODAL ================= -->
+  <div id="modal-fulltime" class="modal-backdrop hidden">
+    <div class="modal-card compact-modal">
+      <div class="ft-eyebrow">FULL TIME</div>
+      <div class="ft-scoreboard">
+        <span id="ft-home-name">Engineering FC</span>
+        <span id="ft-score" class="ft-score-big">2 - 1</span>
+        <span id="ft-away-name">Product United</span>
+      </div>
+      <div id="ft-stats-rows" class="ft-stats"></div>
+      <div class="modal-btn-stack">
+        <button id="btn-rematch" class="btn btn-primary btn-full">Play Rematch</button>
+        <button id="btn-ft-menu" class="btn btn-ghost btn-full">Return to Main Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
