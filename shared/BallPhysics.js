@@ -117,16 +117,30 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
       b.vz *= dragScale;
     }
 
-    // Energy-preserving 3D Magnus force: a_m = MAGNUS_COEFF * (omega x v)
-    // - spinY: vertical-axis sidespin (+spinY curves left of motion vector when looking down!)
+    // Energy-preserving FULL 3D Magnus Force: a_m = MAGNUS_COEFF * (omega x v)
+    // - spinY: vertical-axis sidespin (+spinY curves left of motion vector!)
     // - spinX: pitch-axis roll (+spinX = topspin DIP, -spinX = backspin FLOAT)
+    // - spinZ: corkscrew / trivela axis roll (diagonal whip & late dip on outside-foot strikes!)
     const hSpeed = hypot2(b.vx, b.vz);
-    if (hSpeed > 0.35 && (Math.abs(b.spinY) > 0.05 || Math.abs(b.spinX) > 0.05)) {
+    if (hSpeed > 0.35 && (Math.abs(b.spinY) > 0.05 || Math.abs(b.spinX) > 0.05 || Math.abs(b.spinZ) > 0.05)) {
       const preSpeedSq = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz;
 
-      const magAx = b.spinY * b.vz * PHYS.MAGNUS_COEFF;
-      const magAz = -b.spinY * b.vx * PHYS.MAGNUS_COEFF;
-      const magAy = -b.spinX * hSpeed * (PHYS.MAGNUS_COEFF * 0.78);
+      let magAx = b.spinY * b.vz * PHYS.MAGNUS_COEFF;
+      let magAz = -b.spinY * b.vx * PHYS.MAGNUS_COEFF;
+      let magAy = -b.spinX * hSpeed * (PHYS.MAGNUS_COEFF * 0.78);
+
+      // True 3D spinZ (trivela / rifle-spin gyroscopic lateral-vertical coupling!)
+      if (Math.abs(b.spinZ) > 0.05) {
+        const hx = b.vx / hSpeed;
+        const hz = b.vz / hSpeed;
+        // Lateral axis perpendicular to horizontal heading
+        const rx = -hz;
+        const rz = hx;
+        const triLat = b.spinZ * (hSpeed * 0.35 + Math.abs(b.vy) * 0.45) * (PHYS.MAGNUS_COEFF * 0.95);
+        magAx += rx * triLat;
+        magAz += rz * triLat;
+        magAy -= Math.abs(b.spinZ) * hSpeed * (PHYS.MAGNUS_COEFF * 0.20);
+      }
 
       b.vx += magAx * dt;
       b.vy += magAy * dt;
@@ -139,6 +153,29 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
         b.vx *= energyFix;
         b.vy *= energyFix;
         b.vz *= energyFix;
+      }
+    }
+
+    // Authentic Knuckleball Aerodynamics (von Karman vortex shedding on fast low-spin strikes > 25.5 m/s!)
+    // Gated on struck low-spin shots (residual spin >= 0.35 rad/s, totalSpin < 4.5) so pure zero-spin geometric trajectories remain exact.
+    const totalSpin = Math.hypot(b.spinX, b.spinY);
+    if (speed3 > 25.5 && totalSpin >= 0.35 && totalSpin < 4.5 && hSpeed > 18.0) {
+      const knuckleStrength = clamp((speed3 - 25.5) / 11.5, 0, 1) * (1 - totalSpin / 4.5);
+      const flightPhase = (b.x + b.z) * 0.22;
+      const wobbleLat = Math.sin(flightPhase) * 7.2 * knuckleStrength;
+      const wobbleDip = (Math.cos(flightPhase * 1.35) - 0.55) * 4.0 * knuckleStrength;
+      const rx = -b.vz / hSpeed;
+      const rz = b.vx / hSpeed;
+      const preSpdSqK = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz;
+      b.vx += rx * wobbleLat * dt;
+      b.vz += rz * wobbleLat * dt;
+      b.vy += wobbleDip * dt;
+      const postSpdSqK = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz;
+      if (postSpdSqK > preSpdSqK && postSpdSqK > 0.0001) {
+        const fixK = Math.sqrt(preSpdSqK / postSpdSqK);
+        b.vx *= fixK;
+        b.vy *= fixK;
+        b.vz *= fixK;
       }
     }
 
@@ -460,7 +497,7 @@ export function solveGroundPass(dist, power, passRating = 80, stylePassMult = 1.
  * Iterative aerodynamic ballistic solver for LOFTED PASSES, CROSSES, CORNERS & SWITCHES!
  * Calibrated for real 9.81 m/s^2 Earth gravity -> authentic broadcast hangtime & gentle backspin drop!
  */
-export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power, spinY = 0) {
+export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power, spinY = 0, spinZ = 0) {
   const pwr = clamp(safeNum(power, 0.55), 0.05, 1.0);
   const dx = safeNum(targetX - startX, 10);
   const dz = safeNum(targetZ - startZ, 0);
@@ -486,7 +523,7 @@ export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power,
     }
     const sim = {
       x: startX, y: Math.max(PHYS.BALL_RADIUS, startY), z: startZ,
-      vx, vy, vz, spinX, spinY, spinZ: 0, netRipple: 0,
+      vx, vy, vz, spinX, spinY, spinZ, netRipple: 0,
     };
     let t = 0;
     let firstTouch = false;
@@ -532,7 +569,7 @@ export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power,
  * Guarantees that your aimed corner + power bar height hits the EXACT (targetZ, targetY) on the goal plane
  * even with real 9.81 m/s^2 gravity, quadratic air drag, topspin dip, and curling Magnus spin!
  */
-export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY, targetZ, speed, spinX = 0, spinY = 0) {
+export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY, targetZ, speed, spinX = 0, spinY = 0, spinZ = 0) {
   const rawDx = safeNum(goalX - startX, 11);
   const dx = Math.abs(rawDx) < 0.25 ? (rawDx >= 0 ? 0.25 : -0.25) : rawDx;
   const dz = safeNum(targetZ - startZ, 0);
@@ -549,7 +586,7 @@ export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY
   for (let iter = 0; iter < 5; iter++) {
     const sim = {
       x: startX, y: Math.max(PHYS.BALL_RADIUS, startY), z: startZ,
-      vx, vy, vz, spinX, spinY, spinZ: 0, netRipple: 0,
+      vx, vy, vz, spinX, spinY, spinZ, netRipple: 0,
     };
     let t = 0;
     let crossed = false;

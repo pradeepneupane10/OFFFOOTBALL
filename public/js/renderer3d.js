@@ -103,9 +103,12 @@ export class StadiumRenderer {
     this._turfNextIdx = 0;
     this._currentShadowSpan = 28;
 
-    // Blender-authored sculpted 3D footballer GLB template
+    // Blender-authored sculpted 3D footballer GLB template + embedded NLA animations + baked AO map
     this.playerTemplate = null;
+    this.playerAnimations = [];
     this.templateLoaded = false;
+    this.kitAoMap = null;
+    this.eyeTex = this._createEyeTexture();
     this._loadBlenderFootballerModel();
 
     // World groups & disposables
@@ -184,17 +187,72 @@ export class StadiumRenderer {
     window.addEventListener('resize', this._onResize);
   }
 
+  _createEyeTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    // Natural warm sclera with subtle depth shading around edge
+    const sg = ctx.createRadialGradient(64, 64, 18, 64, 64, 64);
+    sg.addColorStop(0.0, '#fbfcfe');
+    sg.addColorStop(0.75, '#eef2f6');
+    sg.addColorStop(1.0, '#cbd5e1');
+    ctx.fillStyle = sg;
+    ctx.fillRect(0, 0, 128, 128);
+    // Rich dark athletic iris with limbal ring
+    const ig = ctx.createRadialGradient(64, 64, 8, 64, 64, 29);
+    ig.addColorStop(0.0, '#3a2214');
+    ig.addColorStop(0.68, '#26150b');
+    ig.addColorStop(1.0, '#0f0906');
+    ctx.fillStyle = ig;
+    ctx.beginPath();
+    ctx.arc(64, 64, 29, 0, Math.PI * 2);
+    ctx.fill();
+    // Deep black pupil
+    ctx.fillStyle = '#050507';
+    ctx.beginPath();
+    ctx.arc(64, 64, 13, 0, Math.PI * 2);
+    ctx.fill();
+    // Crisp stadium floodlight catchlight
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(57, 56, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.arc(71, 70, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
+    return tex;
+  }
+
   _loadBlenderFootballerModel() {
+    const texLoader = new THREE.TextureLoader();
+    texLoader.load(
+      '/assets/textures/kit_ao.png?v=5',
+      (tex) => {
+        tex.flipY = false;
+        tex.channel = 0; // Sample on TEXCOORD_0 alongside jersey albedo
+        this.kitAoMap = tex;
+        if (this.templateLoaded) this.builtRosterKey = '';
+      },
+      undefined,
+      () => {}
+    );
+
     const loader = new GLTFLoader();
     loader.load(
-      '/assets/models/footballer.glb?v=4',
+      '/assets/models/footballer.glb?v=6',
       (gltf) => {
         this.playerTemplate = gltf.scene;
+        this.playerAnimations = gltf.animations || [];
         this.playerTemplate.traverse((obj) => {
           if (obj.isMesh) {
             const n = obj.name || '';
             // Only core silhouette casts shadows (cuts shadow-map GPU draw cost by ~65%!)
-            obj.castShadow = n === 'Torso_Body' || n === 'Arms' || n === 'Legs';
+            obj.castShadow = n === 'Torso_Body' || n === 'Match_Shorts' || n === 'Arms' || n === 'Legs';
             obj.receiveShadow = false;
           }
         });
@@ -225,6 +283,8 @@ export class StadiumRenderer {
       cache.clear();
     }
     if (this.playerShadowTex) this.playerShadowTex.dispose();
+    if (this.kitAoMap) this.kitAoMap.dispose();
+    if (this.eyeTex) this.eyeTex.dispose();
     if (this.turfParticleMesh) {
       this.turfParticleMesh.geometry.dispose();
       this.turfParticleMesh.material.dispose();
@@ -2254,42 +2314,30 @@ export class StadiumRenderer {
     ctx.quadraticCurveTo(166, 192, 192, 208);
     ctx.stroke();
 
-    // Expressive Readable Eyes (aligned to orbital socket z=1.686 -> y ~ 245, x = 90 & 166)
+    // Natural orbital socket depth + crisp upper lash rim (real 3D glossy eyeballs render on Mat_Eyes inside!)
     for (const ex of [90, 166]) {
-      // Soft orbital crease
-      ctx.strokeStyle = 'rgba(28, 14, 8, 0.45)';
-      ctx.lineWidth = 2.4;
+      // Subtle realistic orbital depth shadow
+      const orbG = ctx.createRadialGradient(ex, 246, 6, ex, 246, 26);
+      orbG.addColorStop(0.0, 'rgba(30, 14, 8, 0.28)');
+      orbG.addColorStop(0.65, 'rgba(30, 14, 8, 0.12)');
+      orbG.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = orbG;
+      ctx.beginPath();
+      ctx.ellipse(ex, 246, 26, 17, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Soft upper eyelid crease
+      ctx.strokeStyle = 'rgba(28, 14, 8, 0.42)';
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
       ctx.arc(ex, 248, 22, Math.PI * 1.15, Math.PI * 1.85);
       ctx.stroke();
 
-      // Clear natural sclera
-      ctx.fillStyle = '#f2f5f8';
-      ctx.beginPath();
-      ctx.ellipse(ex, 245, 19, 11.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Iris + dark pupil
-      ctx.fillStyle = '#2c1c12';
-      ctx.beginPath();
-      ctx.arc(ex, 245, 8.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#070709';
-      ctx.beginPath();
-      ctx.arc(ex, 245, 4.8, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Bright floodlight specular catchlight
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(ex - 2.6, 242, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Crisp dark upper lash rim
+      // Crisp dark upper lash line framing MakeHuman's real 3D eyelids
       ctx.strokeStyle = '#120a06';
-      ctx.lineWidth = 3.8;
+      ctx.lineWidth = 4.0;
       ctx.beginPath();
-      ctx.arc(ex, 248, 19.5, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.arc(ex, 247, 19.5, Math.PI * 1.12, Math.PI * 1.88);
       ctx.stroke();
     }
 
@@ -2627,6 +2675,7 @@ export class StadiumRenderer {
       color: jerseyColor,
       normalMap: this.clothNormalMap,
       normalScale: clothNormScale,
+      vertexColors: true,
       roughness: 0.68,
       metalness: 0.02,
     });
@@ -2634,6 +2683,9 @@ export class StadiumRenderer {
       map: jerseyTex,
       normalMap: this.clothNormalMap,
       normalScale: clothNormScale,
+      aoMap: this.kitAoMap || null,
+      aoMapIntensity: 0.72,
+      vertexColors: true,
       roughness: 0.64,
       metalness: 0.02,
     });
@@ -2641,6 +2693,7 @@ export class StadiumRenderer {
       map: armTex,
       normalMap: this.armNormalMap,
       normalScale: new THREE.Vector2(0.38, 0.38),
+      vertexColors: true,
       roughness: 0.54,
       metalness: 0.02,
     });
@@ -2648,14 +2701,16 @@ export class StadiumRenderer {
       map: legTex,
       normalMap: this.legNormalMap,
       normalScale: new THREE.Vector2(0.42, 0.42),
+      vertexColors: true,
       roughness: 0.60,
       metalness: 0.02,
     });
-    const matTrim = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.50, metalness: 0.04 });
+    const matTrim = new THREE.MeshStandardMaterial({ color: accentColor, vertexColors: true, roughness: 0.50, metalness: 0.04 });
     const matShorts = new THREE.MeshStandardMaterial({
       color: shortsColor,
       normalMap: this.clothNormalMap,
       normalScale: new THREE.Vector2(0.32, 0.32),
+      vertexColors: true,
       roughness: 0.72,
       metalness: 0.02,
     });
@@ -2663,31 +2718,35 @@ export class StadiumRenderer {
       color: jerseyColor,
       normalMap: this.clothNormalMap,
       normalScale: new THREE.Vector2(0.25, 0.25),
+      vertexColors: true,
       roughness: 0.76,
       metalness: 0.0,
     });
-    const matSkin = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.48, metalness: 0.0 });
-    const matFace = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.46, metalness: 0.0 });
+    const matSkin = new THREE.MeshStandardMaterial({ color: skinHex, vertexColors: true, roughness: 0.48, metalness: 0.0 });
+    const matFace = new THREE.MeshStandardMaterial({ map: faceTex, vertexColors: true, roughness: 0.46, metalness: 0.0 });
+    const matEyes = new THREE.MeshStandardMaterial({ map: this.eyeTex, roughness: 0.08, metalness: 0.06 });
     const matHair = new THREE.MeshStandardMaterial({
       map: hairTex,
       normalMap: this.hairNormalMap,
       normalScale: new THREE.Vector2(0.55, 0.55),
+      vertexColors: true,
       roughness: 0.58,
       metalness: 0.06,
     });
     const matBootUV = new THREE.MeshStandardMaterial({
       map: bootTex,
+      vertexColors: true,
       roughness: 0.26,
       metalness: 0.24,
     });
-    const matBootAccent = new THREE.MeshStandardMaterial({ color: bootAccentHex, roughness: 0.20, metalness: 0.38 });
-    const matGlove = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.40, metalness: 0.02 });
+    const matBootAccent = new THREE.MeshStandardMaterial({ color: bootAccentHex, vertexColors: true, roughness: 0.20, metalness: 0.38 });
+    const matGlove = new THREE.MeshStandardMaterial({ color: 0xf8fafc, vertexColors: true, roughness: 0.40, metalness: 0.02 });
 
-    // Only dispose per-player unique textures (jerseyTex, legTex) — face/arm/boot/hair are shared caches!
+    // Only dispose per-player unique textures (jerseyTex, legTex) — face/arm/boot/hair/eye/ao are shared caches!
     const disposables = [
       jerseyTex, legTex,
       matJersey, matJerseyTorso, matArmUV, matLegUV, matTrim, matShorts,
-      matSocks, matSkin, matFace, matHair, matBootUV, matBootAccent, matGlove,
+      matSocks, matSkin, matFace, matEyes, matHair, matBootUV, matBootAccent, matGlove,
     ];
 
     const modelWrap = new THREE.Group();
@@ -2697,7 +2756,12 @@ export class StadiumRenderer {
     root.add(modelWrap);
 
     const joints = {};
+    const shadowCasters = [];
     let isBlenderRig = false;
+    let mixer = null;
+    const actions = {};
+    let activeAction = null;
+    let activeClipName = '';
 
     const mapMaterial = (origMat) => {
       const mn = origMat?.name || '';
@@ -2709,6 +2773,7 @@ export class StadiumRenderer {
       if (mn.includes('Mat_Trim')) return matTrim;
       if (mn.includes('Mat_Shorts')) return matShorts;
       if (mn.includes('Mat_Socks')) return matSocks;
+      if (mn.includes('Mat_Eyes')) return matEyes;
       if (mn.includes('Mat_Face')) return matFace;
       if (mn.includes('Mat_Skin')) return matSkin;
       if (mn.includes('Mat_Hair')) return matHair;
@@ -2734,7 +2799,9 @@ export class StadiumRenderer {
         else if (n.startsWith('GKGlove')) obj.visible = isGk;
 
         if (obj.isMesh) {
-          obj.castShadow = n === 'Torso_Body' || n === 'Arms' || n === 'Legs';
+          const isCaster = n === 'Torso_Body' || n === 'Match_Shorts' || n === 'Arms' || n === 'Legs';
+          obj.castShadow = isCaster;
+          if (isCaster) shadowCasters.push(obj);
           obj.frustumCulled = false;
           if (Array.isArray(obj.material)) {
             obj.material = obj.material.map(mapMaterial);
@@ -2753,6 +2820,31 @@ export class StadiumRenderer {
       ];
       for (const jn of jNames) {
         joints[jn] = clone.getObjectByName(jn) || null;
+      }
+
+      // Bind real THREE.AnimationMixer to embedded Blender NLA Animation Clips!
+      if (this.playerAnimations.length > 0) {
+        mixer = new THREE.AnimationMixer(clone);
+        const ONE_SHOT_CLIPS = new Set([
+          'Kick', 'Slide', 'Tackle', 'Dive_L', 'Dive_R', 'Celebrate_Siuuu', 'Celebrate_KneeSlide',
+        ]);
+        for (const clip of this.playerAnimations) {
+          const act = mixer.clipAction(clip);
+          if (ONE_SHOT_CLIPS.has(clip.name)) {
+            act.setLoop(THREE.LoopOnce, 1);
+            act.clampWhenFinished = true;
+          } else {
+            act.setLoop(THREE.LoopRepeat, Infinity);
+          }
+          actions[clip.name] = act;
+        }
+        const startName = isGk && actions.Idle_GK ? 'Idle_GK' : (actions.Idle ? 'Idle' : '');
+        if (startName) {
+          activeAction = actions[startName];
+          activeClipName = startName;
+          activeAction.time = (p.id * 0.27) % Math.max(0.1, activeAction.getClip().duration);
+          activeAction.play();
+        }
       }
     } else {
       const body = new THREE.Group();
@@ -2799,9 +2891,17 @@ export class StadiumRenderer {
       root,
       modelWrap,
       joints,
+      shadowCasters,
+      shadowsOn: true,
+      mixer,
+      actions,
+      activeAction,
+      activeClipName,
+      gazeYaw: 0,
+      gazePitch: 0,
       disposables,
       isBlenderRig,
-      basePelvisY: joints.Pelvis ? joints.Pelvis.position.y : 0.96,
+      basePelvisY: joints.Pelvis ? joints.Pelvis.position.y : 0.99,
       nameplateEl,
       powerWrapEl,
       powerFillEl,
@@ -2813,11 +2913,114 @@ export class StadiumRenderer {
     };
   }
 
+  _selectClipName(p, entry) {
+    if (p.anim === 'jog') return 'Jog';
+    if (p.anim === 'sprint') return 'Sprint';
+    if (p.anim === 'kick') return 'Kick';
+    if (p.anim === 'slide') return 'Slide';
+    if (p.anim === 'tackle') return 'Tackle';
+    if (p.anim === 'dive') {
+      const dirSign = (p.diveZ || 0) >= 0 ? 1 : -1;
+      const facingFlip = Math.cos(entry.interp.facing) < 0 ? -1 : 1;
+      return dirSign * facingFlip >= 0 ? 'Dive_L' : 'Dive_R';
+    }
+    if (p.anim === 'celebrate_mate') return 'Celebrate_Mate';
+    if (p.anim === 'dejected') return 'Dejected';
+    if (p.anim === 'celebrate') {
+      const map = {
+        siuuu: 'Celebrate_Siuuu',
+        sky_point: 'Celebrate_SkyPoint',
+        arms_crossed: 'Celebrate_ArmsCrossed',
+        samba: 'Celebrate_Samba',
+        knee_slide: 'Celebrate_KneeSlide',
+        airplane: 'Celebrate_Airplane',
+        fist_pump: 'Celebrate_FistPump',
+      };
+      return map[p.celeb] || 'Celebrate_KneeSlide';
+    }
+    return p.role === 'GK' ? 'Idle_GK' : 'Idle';
+  }
+
   _animateBlenderRig(entry, p, nowSec, dt = 1 / 60) {
     const j = entry.joints;
     if (!entry.isBlenderRig || !j.Pelvis) return;
 
     const st = PLAY_STYLES[p.style] || PLAY_STYLES.power_athlete;
+
+    // === PRIMARY ENGINE: REAL BLENDER NLA CLIPS DRIVEN BY THREE.AnimationMixer! ===
+    if (entry.mixer && entry.actions) {
+      const wantClip = this._selectClipName(p, entry);
+      const nextAct = entry.actions[wantClip];
+      if (nextAct) {
+        if (wantClip !== entry.activeClipName) {
+          const fastFade =
+            wantClip === 'Kick' || wantClip === 'Tackle' || wantClip === 'Slide' || wantClip.startsWith('Dive_');
+          const fadeDur = fastFade ? 0.08 : 0.16;
+          nextAct.reset();
+          nextAct.enabled = true;
+          nextAct.setEffectiveWeight(1.0);
+          nextAct.play();
+          if (entry.activeAction && entry.activeAction !== nextAct) {
+            entry.activeAction.crossFadeTo(nextAct, fadeDur, false);
+          }
+          entry.activeAction = nextAct;
+          entry.activeClipName = wantClip;
+        }
+
+        // Dynamic speed-matched stride pacing + signature playstyle cadence!
+        if (wantClip === 'Jog' || wantClip === 'Sprint') {
+          const speed = Math.hypot(p.vx || 0, p.vz || 0);
+          const refSpeed = wantClip === 'Sprint' ? 8.2 : 4.6;
+          const speedRatio = Math.max(0.65, Math.min(1.55, speed / refSpeed));
+          nextAct.timeScale = speedRatio * (st.strideFreq || 1.0);
+        } else {
+          nextAct.timeScale = 1.0;
+        }
+
+        entry.mixer.update(dt);
+
+        // === POST-MIXER ADDITIVE LAYER (Athletic Turn Banking + Style Stance + Dive Height + Live Ball Gaze!) ===
+        if (p.anim === 'jog' || p.anim === 'sprint') {
+          const bank = entry.interp.turnBank || 0;
+          j.Pelvis.rotation.z += bank * 0.65;
+          if (j.Spine) j.Spine.rotation.z += bank * 0.42;
+          if (p.style === 'low_gravity') {
+            j.Pelvis.position.y -= 0.035;
+            if (j.Shoulder_L) j.Shoulder_L.rotation.z += 0.14;
+            if (j.Shoulder_R) j.Shoulder_R.rotation.z -= 0.14;
+          } else if (p.style === 'deep_playmaker' && j.Head) {
+            j.Head.rotation.y += Math.sin(nowSec * 2.4 + p.id) * 0.22;
+          }
+        } else if (p.anim === 'dive') {
+          j.Pelvis.position.y = Math.max(0.42, 0.42 + (p.diveY || 0) * 0.72);
+        }
+
+        // Smooth additive live head-to-ball gaze tracking!
+        let wantYaw = 0;
+        let wantPitch = 0;
+        if (p.anim !== 'celebrate' && p.anim !== 'dejected' && p.anim !== 'slide' && p.anim !== 'dive') {
+          const toBallX = this.ballInterp.x - entry.interp.x;
+          const toBallZ = this.ballInterp.z - entry.interp.z;
+          const dBall = Math.hypot(toBallX, toBallZ);
+          if (dBall > 0.6 && dBall < 48) {
+            const ballAng = Math.atan2(toBallZ, toBallX);
+            let yawDiff = entry.interp.facing - ballAng;
+            while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+            while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+            wantYaw = Math.max(-0.52, Math.min(0.52, yawDiff)) * 0.70;
+            wantPitch = Math.max(-0.32, Math.min(0.22, -(this.ballInterp.y - 1.45) / Math.max(3.5, dBall))) * 0.60;
+          }
+        }
+        const gAlpha = 1 - Math.exp(-10 * dt);
+        entry.gazeYaw = lerp(entry.gazeYaw || 0, wantYaw, gAlpha);
+        entry.gazePitch = lerp(entry.gazePitch || 0, wantPitch, gAlpha);
+        if (j.Head) {
+          j.Head.rotation.y += entry.gazeYaw;
+          j.Head.rotation.x += entry.gazePitch;
+        }
+        return;
+      }
+    }
 
     // Target pose accumulator (blended smoothly onto live skeleton -> EA FC HyperMotion fluidity!)
     const pose = {
@@ -3161,6 +3364,7 @@ export class StadiumRenderer {
 
   _clearPlayers() {
     for (const entry of this.playerMeshes.values()) {
+      if (entry.mixer) entry.mixer.stopAllAction();
       this.scene.remove(entry.root);
       if (entry.disposables) {
         for (const d of entry.disposables) {
@@ -3196,6 +3400,7 @@ export class StadiumRenderer {
       this.ballInterp.y = snapshot.ball.y;
       this.ballInterp.z = snapshot.ball.z;
       this._trailCount = 0;
+      this._snapCameraNext = true;
     }
 
     const smoothRate = isMultiplayer ? 20 : 38;
@@ -3235,6 +3440,11 @@ export class StadiumRenderer {
       if (Math.abs(b.spinY || 0) > 0.05) {
         tmpAxis.set(0, 1, 0);
         tmpQuat.setFromAxisAngle(tmpAxis, (b.spinY || 0) * dt);
+        this.ballMesh.quaternion.premultiply(tmpQuat);
+      }
+      if (hSpeed > 0.2 && Math.abs(b.spinZ || 0) > 0.05) {
+        tmpAxis.set(b.vx / hSpeed, 0, b.vz / hSpeed);
+        tmpQuat.setFromAxisAngle(tmpAxis, (b.spinZ || 0) * dt);
         this.ballMesh.quaternion.premultiply(tmpQuat);
       }
     }
@@ -3320,6 +3530,18 @@ export class StadiumRenderer {
       entry.root.position.set(entry.interp.x, 0, entry.interp.z);
       entry.root.rotation.y = Math.PI / 2 - entry.interp.facing;
 
+      // Smart Camera-Distance Shadow Culling: skip expensive shadow-map skinning for distant off-ball players (>30m)!
+      if (entry.shadowCasters && entry.shadowCasters.length > 0) {
+        const distToFocus = Math.hypot(entry.interp.x - this.ballInterp.x, entry.interp.z - this.ballInterp.z);
+        const wantShadow = this._perfTier < 2 && (snapshot.mode === 'penalty' || distToFocus < 30.0);
+        if (wantShadow !== entry.shadowsOn) {
+          entry.shadowsOn = wantShadow;
+          for (let si = 0; si < entry.shadowCasters.length; si++) {
+            entry.shadowCasters[si].castShadow = wantShadow;
+          }
+        }
+      }
+
       this._animateBlenderRig(entry, p, nowSec, dt);
 
       const isMyActive = myCtrl && myCtrl.activeId === p.id;
@@ -3349,7 +3571,18 @@ export class StadiumRenderer {
         this.oppRing.visible = true;
         this.oppRing.position.set(entry.interp.x, 0.028, entry.interp.z);
       }
+    }
 
+    // Update broadcast/penalty camera FIRST (before projecting DOM nameplates -> ZERO nameplate drift/lag!)
+    this._updateCamera(snapshot, dt);
+    this.camera.updateMatrixWorld();
+
+    for (const p of snapshot.players) {
+      const entry = this.playerMeshes.get(p.id);
+      if (!entry) continue;
+      const isMyActive = myCtrl && myCtrl.activeId === p.id;
+      const isPassTarget = passPreviewId !== null && passPreviewId === p.id && !isMyActive;
+      const isOppActive = isMultiplayer && oppCtrl && oppCtrl.activeId === p.id;
       const isPenaltyHero = snapshot.mode === 'penalty' && (p.id === myCtrl?.activeId || p.id === oppCtrl?.activeId);
       const showPlate =
         isMyActive ||
@@ -3360,7 +3593,8 @@ export class StadiumRenderer {
         (snapshot.phase === 'GOAL' && snapshot.lastGoal?.scorerId === p.id);
 
       if (showPlate) {
-        projVec.set(entry.interp.x, 2.30 * (p.h || 1.0), entry.interp.z).project(this.camera);
+        const plateH = snapshot.mode === 'penalty' ? 1.94 : 2.30;
+        projVec.set(entry.interp.x, plateH * (p.h || 1.0), entry.interp.z).project(this.camera);
         if (projVec.z < 1) {
           const sx = (projVec.x * 0.5 + 0.5) * screenW;
           const sy = (-projVec.y * 0.5 + 0.5) * screenH;
@@ -3559,7 +3793,6 @@ export class StadiumRenderer {
       }
     }
 
-    this._updateCamera(snapshot, dt);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -3594,9 +3827,15 @@ export class StadiumRenderer {
         desiredPos.set(pen.spotX - 10.2, 4.4, bz * 0.35);
         desiredLook.set(pen.goalX - 2.0, 1.40, bz * 0.45);
       }
-      const penEase = 1 - Math.exp(-7.5 * dt);
-      this.camPosCurrent.lerp(desiredPos, penEase);
-      this.camLookTarget.lerp(desiredLook, penEase);
+      if (this._snapCameraNext) {
+        this._snapCameraNext = false;
+        this.camPosCurrent.copy(desiredPos);
+        this.camLookTarget.copy(desiredLook);
+      } else {
+        const penEase = 1 - Math.exp(-7.5 * dt);
+        this.camPosCurrent.lerp(desiredPos, penEase);
+        this.camLookTarget.lerp(desiredLook, penEase);
+      }
       this.camera.position.copy(this.camPosCurrent);
       if (this.shakeIntensity > 0.01) {
         this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
@@ -3634,9 +3873,15 @@ export class StadiumRenderer {
       desiredPos.set(lookX * 0.92, 24.8 - boxZoom * 0.55, lookZ + 37.5 - boxZoom);
     }
 
-    const camEase = 1 - Math.exp(-5.4 * dt);
-    this.camPosCurrent.lerp(desiredPos, camEase);
-    this.camLookTarget.lerp(desiredLook, camEase * 1.15);
+    if (this._snapCameraNext) {
+      this._snapCameraNext = false;
+      this.camPosCurrent.copy(desiredPos);
+      this.camLookTarget.copy(desiredLook);
+    } else {
+      const camEase = 1 - Math.exp(-5.4 * dt);
+      this.camPosCurrent.lerp(desiredPos, camEase);
+      this.camLookTarget.lerp(desiredLook, camEase * 1.15);
+    }
 
     this.camera.position.copy(this.camPosCurrent);
     if (this.shakeIntensity > 0.01) {
