@@ -1773,7 +1773,7 @@ for (let i = 0; i < 64; i++) {
     const buf = fs.readFileSync(glbPath);
     const magic = buf.slice(0, 4).toString('utf8');
     check('Blender GLB Asset: valid glTF binary magic header', magic === 'glTF');
-    check('Blender GLB Asset: compact web-ready file size (< 2.5 MB)', buf.length > 100000 && buf.length < 2500000, `bytes=${buf.length}`);
+    check('Blender GLB Asset: compact web-ready file size (< 500 KB for fast 60 FPS)', buf.length > 60000 && buf.length < 500000, `bytes=${buf.length}`);
     const jsonLen = buf.readUInt32LE(12);
     const gltf = JSON.parse(buf.slice(20, 20 + jsonLen).toString('utf8'));
     const joints = (gltf.skins?.[0]?.joints || []).map((idx) => gltf.nodes[idx]);
@@ -1785,7 +1785,7 @@ for (let i = 0; i < 64; i++) {
       check(`Blender GLB Material: ${reqMat} present`, matNames.includes(reqMat));
     }
     const meshNames = (gltf.meshes || []).map((m) => m.name);
-    for (const reqMesh of ['Torso_Body', 'Arm_L', 'Arm_R', 'Leg_L', 'Leg_R', 'Boot_L', 'Boot_R', 'Head_Face', 'Hair_Short', 'Hair_Wavy', 'Hair_Spiky', 'Hair_Long']) {
+    for (const reqMesh of ['Torso_Body', 'Arms', 'Legs', 'Boots', 'GKGloves', 'Head_Face', 'Hair_Short', 'Hair_Wavy', 'Hair_Spiky', 'Hair_Long', 'Hair_Afro', 'FacialHair_Beard']) {
       const mObj = gltf.meshes.find((m) => m.name === reqMesh);
       check(`Blender GLB Mesh: ${reqMesh} present with clean UV TEXCOORD_0`,
         Boolean(mObj && mObj.primitives.every((pr) => pr.attributes && pr.attributes.TEXCOORD_0 !== undefined))

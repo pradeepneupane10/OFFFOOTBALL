@@ -49,6 +49,8 @@ export class BroadcastHUD {
     this.goalTimeout = null;
     this.setPieceTimeout = null;
     this._lastPenDotsKey = '';
+    this._radarFrame = 0;
+    this._lastHudKey = '';
   }
 
   showCommentary(text) {
@@ -133,8 +135,8 @@ export class BroadcastHUD {
       ? ctrl.chargeAction.toUpperCase()
       : 'POWER';
 
-    // 3. Live 2D Tactical Pitch Radar (only for open-play matches)
-    if (!isPen) {
+    // 3. Live 2D Tactical Pitch Radar (throttled to ~20Hz to save canvas CPU time for 60 FPS WebGL!)
+    if (!isPen && (++this._radarFrame % 3 === 0)) {
       this._drawRadar(snapshot, myTeamIndex);
     }
   }
