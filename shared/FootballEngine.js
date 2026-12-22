@@ -8,6 +8,7 @@ import {
   stepBallSubstepped,
   solveGroundPass,
   solveLoftedPass,
+  solveBallisticShotToPlane,
   predictGoalPlaneIntercept,
   predictPassInterceptPoint,
 } from './BallPhysics.js';
@@ -67,9 +68,9 @@ function hexColorDist(hexA, hexB) {
   return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
 }
 
-// Authentic Away Alternate Clash Kit: prevents two colleagues picking the same team from wearing identical kits!
+// Authentic Away Alternate Clash Kit: prevents similar kits (e.g. Royal Blue vs Violet) from clashing!
 export function resolveKitClash(homeTeam, awayTeam) {
-  if (hexColorDist(homeTeam.primaryColor, awayTeam.primaryColor) < 92) {
+  if (hexColorDist(homeTeam.primaryColor, awayTeam.primaryColor) < 122) {
     const homeIsLight = hexColorDist(homeTeam.primaryColor, '#ffffff') < 160;
     return {
       ...awayTeam,
@@ -919,7 +920,7 @@ export class FootballEngine {
       const dirLen = hypot2(inp.mx, inp.mz);
       const ax = dirLen > 0.15 ? inp.mx / dirLen : Math.cos(active.facing);
       const az = dirLen > 0.15 ? inp.mz / dirLen : Math.sin(active.facing);
-      const previewPower = tc.chargeAction ? clamp(tc.chargeTime / 0.65, 0.2, 1.0) : 0.38;
+      const previewPower = tc.chargeAction ? clamp(tc.chargeTime / 0.82, 0.12, 1.0) : 0.32;
       const previewMate = this._findBestPassTarget(active, ax, az, previewPower, tc.chargeAction === 'through');
       tc.passPreviewId = previewMate ? previewMate.id : null;
     } else {
@@ -959,14 +960,14 @@ export class FootballEngine {
       if (activeAction) {
         if (tc.chargeAction !== activeAction) {
           tc.chargeAction = activeAction;
-          tc.chargeTime = 0.06;
+          tc.chargeTime = 0.05;
         } else {
-          tc.chargeTime = Math.min(0.75, tc.chargeTime + dt);
+          tc.chargeTime = Math.min(0.85, tc.chargeTime + dt);
         }
       } else if (tc.chargeAction) {
-        // Non-linear ease-in power curve gives finer touch on short passes & crisp range on long passes!
-        const rawNorm = clamp(tc.chargeTime / 0.65, 0.08, 1.0);
-        const power = clamp(Math.pow(rawNorm, 1.15), 0.12, 1.0);
+        // Precision FIFA/eFootball power curve (0.82s full charge -> easy to dial 20%, 55%, 80% power!)
+        const rawNorm = clamp(tc.chargeTime / 0.82, 0.06, 1.0);
+        const power = clamp(Math.pow(rawNorm, 1.08), 0.08, 1.0);
         const dirLen = hypot2(inp.mx, inp.mz);
         const dirX = dirLen > 0.15 ? inp.mx / dirLen : Math.cos(active.facing);
         const dirZ = dirLen > 0.15 ? inp.mz / dirLen : Math.sin(active.facing);
@@ -1054,7 +1055,8 @@ export class FootballEngine {
 
   _findBestPassTarget(player, ax, az, power, isThrough = false) {
     const teamPlayers = this.getTeamPlayers(player.team);
-    const desiredDist = isThrough ? 11 + power * 26 : 6.0 + power * 26;
+    // Power bar cleanly selects pass range: tap -> short 6-14m tiki-taka, full hold -> 30-46m driven switch!
+    const desiredDist = isThrough ? 9 + power * 32 : 4.5 + power * 38;
 
     const scoreCandidate = (minDot) => {
       let bestTarget = null;
@@ -1064,7 +1066,7 @@ export class FootballEngine {
         const dx = mate.x - player.x;
         const dz = mate.z - player.z;
         const dist = hypot2(dx, dz);
-        if (dist < 2.0 || dist > 60) continue;
+        if (dist < 2.0 || dist > 62) continue;
 
         const dot = (dx / dist) * ax + (dz / dist) * az;
         if (dot < minDot) continue;
@@ -1081,7 +1083,9 @@ export class FootballEngine {
           }
         }
 
-        const distPenalty = Math.abs(dist - desiredDist) * 0.038;
+        // Stronger distance-match weighting when charging higher power so long holds bypass nearby players!
+        const distWeight = 0.042 + power * 0.025;
+        const distPenalty = Math.abs(dist - desiredDist) * distWeight;
         const forwardBonus = isThrough ? ((mate.x - player.x) * this.attackDir(player.team) > 0 ? 0.65 : -0.45) : 0;
         const gkAvoid = mate.role === 'GK' && isThrough ? -2.0 : 0;
         const score = dot * 2.8 - distPenalty + forwardBonus - lanePenalty + gkAvoid;
@@ -1150,9 +1154,11 @@ export class FootballEngine {
     const st = PLAY_STYLES[player.style] || PLAY_STYLES.power_athlete;
     const solved = solveGroundPass(dist, power, player.pass, st.passSpeedMult, isThrough);
 
-    // Subtle kinetic transfer from passer's forward momentum along kick direction
-    const forwardMom = Math.max(-1.0, Math.min(2.2, (player.vx * dirX + player.vz * dirZ) * 0.14));
-    const speed = clamp((solved.speed + forwardMom) * balanceFactor, 7.2, 31.5);
+    // Subtle kinetic transfer from passer's forward momentum + prevent sprinting passer catching own pass!
+    const playerAlongKick = player.vx * dirX + player.vz * dirZ;
+    const forwardMom = Math.max(-1.0, Math.min(2.6, playerAlongKick * 0.18));
+    const minClearSpd = Math.max(10.2, playerAlongKick + 4.6);
+    const speed = clamp(Math.max(minClearSpd, (solved.speed + forwardMom) * balanceFactor), 10.2, 31.5);
 
     // Subtle natural bend on through-balls to curve around nearby defenders!
     let spinY = 0;
@@ -1373,32 +1379,66 @@ export class FootballEngine {
     const dx = oppX - this.ball.x;
     const dz = aimTargetZ - this.ball.z;
     const dist = Math.max(1.0, hypot2(dx, dz));
-    const shootFactor = (0.9 + (player.shoot / 100) * 0.18) * st.shotPowerMult * shotBalance;
-    const speed = clamp(((finesse ? 19.0 : 21.5) + power * 15.0) * shootFactor, 18.5, 40.0);
+    const shootFactor = (0.90 + (player.shoot / 100) * 0.16) * st.shotPowerMult * shotBalance;
 
-    // Distance-aware vertical shot elevation (close-range 6-10m strikes stay cleanly beneath the crossbar!)
-    const isHeader = this.ball.y > 1.25;
-    let vy;
-    let spinX;
-    if (isHeader) {
-      vy = clamp(0.4 + power * 2.1 - (this.ball.y - 1.2) * 1.6, -2.5, 3.6);
-      spinX = 8.0 * power;
+    // Authentic FIFA/eFootball Shoot Power Bar Progression (calibrated for real 9.81 m/s^2 gravity!):
+    // - 0..25% power: Low driven placement / tap-in roller (15.5..22 m/s, 0.28..0.52m high)
+    // - 25..75% power: Sweet-spot pro strike (22..32.5 m/s, 0.52..1.95m high into corner!)
+    // - 75..90% power: Screaming upper-90 thunderbolt (32.5..37.5 m/s, 1.95..2.38m!)
+    // - 90..100% power: Overcharged Red Zone (progressively risks rising over crossbar!)
+    let baseSpeed;
+    let targetY;
+    const goalH = this.cfg.goalHeight;
+    if (power < 0.25) {
+      const u = power / 0.25;
+      baseSpeed = 15.5 + u * 6.5;
+      targetY = 0.28 + u * 0.24;
+    } else if (power < 0.75) {
+      const u = (power - 0.25) / 0.50;
+      baseSpeed = 22.0 + u * 10.5;
+      targetY = 0.52 + u * (goalH * 0.55);
+    } else if (power < 0.90) {
+      const u = (power - 0.75) / 0.15;
+      baseSpeed = 32.5 + u * 5.0;
+      targetY = goalH * 0.74 + u * (goalH * 0.18);
     } else {
-      const distElev = clamp((dist - 4.0) / 18.0, 0.34, 1.0);
-      vy = (1.1 + power * 4.4) * distElev + (dist > 22 ? 1.3 : 0);
-      if (power > 0.91) vy += (power - 0.91) * 22;
-      if (finesse) vy += 0.65 * distElev;
-      spinX = finesse ? 7.5 * power : 11.5 * power;
+      const u = (power - 0.90) / 0.10;
+      baseSpeed = 37.5 + u * 2.5;
+      targetY = goalH * 0.92 + u * 1.35;
     }
+    if (finesse) {
+      baseSpeed *= 0.92;
+      targetY = Math.min(targetY + 0.18, goalH * 0.92 + Math.max(0, power - 0.90) * 8);
+    }
+    const speed = clamp(baseSpeed * shootFactor, 14.5, 40.5);
+
+    const isHeader = this.ball.y > 1.25;
+    const spinX = isHeader ? 8.5 * power : finesse ? 7.2 * power : 11.8 * power;
+    if (isHeader) {
+      targetY = clamp(0.45 + power * (goalH * 0.65), 0.35, goalH * 1.15);
+    }
+
+    // Exact Earth-gravity aerodynamic ballistic solver -> shot arrives accurately at intended corner & power height!
+    const solved = solveBallisticShotToPlane(
+      this.ball.x,
+      this.ball.y,
+      this.ball.z,
+      oppX,
+      targetY,
+      targetZ + jitterZ,
+      speed,
+      spinX,
+      spinY
+    );
 
     this.ball.targetPlayerId = null;
     this.ball.passTargetTimer = 0;
-    this._launchBall(player, (dx / dist) * speed, vy, (dz / dist) * speed, spinX, spinY, true);
+    this._launchBall(player, solved.vx, solved.vy, solved.vz, spinX, spinY, true);
     this.ball.lastShooterId = player.id;
     this.ball.lastShooterTeam = player.team;
     this.stats.shots[player.team]++;
 
-    if (Math.abs(targetZ + jitterZ) < goalHalfW + 0.3 && vy < 8.4) {
+    if (Math.abs(targetZ + jitterZ) < goalHalfW - BALL_RADIUS * 0.5 && targetY < goalH - BALL_RADIUS * 0.5) {
       this.stats.shotsOnTarget[player.team]++;
     }
 
@@ -1571,7 +1611,13 @@ export class FootballEngine {
   _assignTacticalRoles(team) {
     const teamPlayers = this.getTeamPlayers(team);
     const owner = this.getPlayer(this.ball.ownerId);
-    const inPossession = owner && owner.team === team;
+    const passInFlight =
+      !owner &&
+      this.ball.targetPlayerId !== null &&
+      this.ball.lastTouchTeam === team &&
+      this.ball.passTargetTimer > 0;
+    const inPossession = Boolean((owner && owner.team === team) || passInFlight);
+    const ballFocusId = owner ? owner.id : passInFlight ? this.ball.targetPlayerId : -1;
 
     const outfield = teamPlayers.filter((p) => p.role !== 'GK');
     for (const p of teamPlayers) {
@@ -1580,12 +1626,12 @@ export class FootballEngine {
 
     if (inPossession) {
       const sorted = [...outfield]
-        .filter((p) => p.id !== owner.id)
+        .filter((p) => p.id !== ballFocusId)
         .sort((a, b) => hypot2(a.x - this.ball.x, a.z - this.ball.z) - hypot2(b.x - this.ball.x, b.z - this.ball.z));
       if (sorted[0]) sorted[0].aiRole = 'SUPPORT';
       if (sorted[1]) sorted[1].aiRole = 'SUPPORT';
       for (const p of outfield) {
-        if (p.id !== owner.id && (p.role === 'FWD' || (p.role === 'MID' && p.aiRole === 'HOLD'))) {
+        if (p.id !== ballFocusId && (p.role === 'FWD' || (p.role === 'MID' && p.aiRole === 'HOLD'))) {
           p.aiRole = 'RUN';
         }
       }
@@ -1606,7 +1652,12 @@ export class FootballEngine {
     const ownX = this.ownGoalX(p.team);
 
     const owner = this.getPlayer(this.ball.ownerId);
-    const inPossession = owner && owner.team === p.team;
+    const passInFlight =
+      !owner &&
+      this.ball.targetPlayerId !== null &&
+      this.ball.lastTouchTeam === p.team &&
+      this.ball.passTargetTimer > 0;
+    const inPossession = Boolean((owner && owner.team === p.team) || passInFlight);
     const ballNormX = clamp(((this.ball.x - ownX) * dir) / this.cfg.length, 0, 1);
 
     const shiftX = (ballNormX - 0.5) * 0.36 * this.cfg.length + (inPossession ? 0.09 : -0.09) * this.cfg.length;
@@ -2335,6 +2386,10 @@ export class FootballEngine {
       if (b.passGraceTimer > 0 && p.team === b.lastTouchTeam && b.targetPlayerId !== p.id && b.targetPlayerId !== null) {
         continue;
       }
+      // Prevent the passer from accidentally re-trapping their own active pass while in flight to a teammate!
+      if (b.passOriginId === p.id && b.targetPlayerId !== null && b.targetPlayerId !== p.id && b.passTargetTimer > 0.25) {
+        continue;
+      }
 
       const d = hypot2(b.x - p.x, b.z - p.z);
       const maxHeight = 2.15; // allows headers & high chest traps!
@@ -2490,33 +2545,61 @@ export class FootballEngine {
     }
 
     const st = PLAY_STYLES[p.style] || PLAY_STYLES.power_athlete;
-    p.dribblePhase = (p.dribblePhase + dt * (3.5 + speed * 1.35 * st.strideFreq)) % (Math.PI * 200);
-    const tapPulse = Math.max(0, Math.sin(p.dribblePhase)) * (speed > 7.5 ? 0.34 : 0.14) * st.dribbleTightness;
-    const firstTouchExtra = b.firstTouchTimer > 0 ? b.firstTouchTimer * 1.2 : 0;
-    const offset = (0.64 + (speed / 10.5) * 0.32 * st.dribbleTightness) + tapPulse + firstTouchExtra;
+    const prevBx = b.x;
+    const prevBz = b.z;
+    const prevPhase = p.dribblePhase;
+    // Stride-synced authentic boot knock-on rhythm!
+    // Slow jog: tight close-control touches (0.58..0.78m); Sprint: realistic knock-on push ahead (0.78..1.36m)!
+    p.dribblePhase = (p.dribblePhase + dt * (2.6 + speed * 0.92 * st.strideFreq)) % (Math.PI * 200);
+    const isSprintingDrib = speed > 7.4;
+    const cycle = (p.dribblePhase % (Math.PI * 2)) / (Math.PI * 2); // 0..1 per stride touch
+    // Asymmetric boot push curve: sharp tap forward at cycle 0.0..0.22, then smooth turf glide back into stride!
+    const pushCurve = cycle < 0.22 ? (cycle / 0.22) : Math.pow(1 - (cycle - 0.22) / 0.78, 1.35);
+    const knockAmp = isSprintingDrib ? 0.56 * st.dribbleTightness : speed > 1.2 ? 0.22 * st.dribbleTightness : 0.04;
+    const firstTouchExtra = b.firstTouchTimer > 0 ? b.firstTouchTimer * 1.25 : 0;
+    const offset = 0.56 + (speed / 11.0) * 0.26 * st.dribbleTightness + pushCurve * knockAmp + firstTouchExtra;
 
-    const targetX = p.x + Math.cos(p.facing) * offset;
-    const targetZ = p.z + Math.sin(p.facing) * offset;
+    // Slight natural inside/outside-of-foot lateral weave synced to stride!
+    const footLat = speed > 1.5 ? Math.sin(p.dribblePhase * 0.5) * 0.14 * st.dribbleTightness : 0;
+    const fwdX = Math.cos(p.facing);
+    const fwdZ = Math.sin(p.facing);
+    const targetX = p.x + fwdX * offset - fwdZ * footLat;
+    const targetZ = p.z + fwdZ * offset + fwdX * footLat;
 
-    // Orbit ball cleanly outside player's body radius when making sharp 180° turns!
-    const lerpAmt = 1 - Math.exp(-20 * dt);
+    // Kinematic feed-forward + weighted turf inertia:
+    // Ball genuinely leads ahead during sprint knock-on touches (zero steady-state lag behind player knees!)
+    // while retaining smooth natural turf inertia when making sharp turns!
+    b.x += p.vx * dt * 0.90;
+    b.z += p.vz * dt * 0.90;
+    const followRate = isSprintingDrib ? 13.5 : 17.5;
+    const lerpAmt = 1 - Math.exp(-followRate * dt);
     b.x += (targetX - b.x) * lerpAmt;
     b.z += (targetZ - b.z) * lerpAmt;
 
     const dxP = b.x - p.x;
     const dzP = b.z - p.z;
     const distP = hypot2(dxP, dzP);
-    const minFootR = PLAYER_RADIUS + BALL_RADIUS * 0.5;
+    const minFootR = PLAYER_RADIUS + BALL_RADIUS * 0.52;
     if (distP < minFootR && distP > 0.001) {
       b.x = p.x + (dxP / distP) * minFootR;
       b.z = p.z + (dzP / distP) * minFootR;
     }
 
-    b.y = BALL_RADIUS + tapPulse * 0.08;
-    b.vx = p.vx;
+    // Authentic rolling velocity derived from real ball displacement -> realistic visual ball spin on every boot touch!
+    const safeDt = Math.max(0.004, dt);
+    const realVx = clamp((b.x - prevBx) / safeDt, -18, 18);
+    const realVz = clamp((b.z - prevBz) / safeDt, -18, 18);
+    b.vx = b.vx * 0.35 + realVx * 0.65;
+    b.vz = b.vz * 0.35 + realVz * 0.65;
     b.vy = 0;
-    b.vz = p.vz;
-    b.spinX = speed / BALL_RADIUS;
+    // Slight natural turf hop only on hard sprint knock-on touch!
+    b.y = BALL_RADIUS + (isSprintingDrib && cycle < 0.18 ? Math.sin((cycle / 0.18) * Math.PI) * 0.05 : 0);
+    b.spinX = hypot2(b.vx, b.vz) / BALL_RADIUS;
+
+    // Emit soft leather foot-tap sound on sprint knock-on touches!
+    if (isSprintingDrib && Math.floor(prevPhase / (Math.PI * 2)) !== Math.floor(p.dribblePhase / (Math.PI * 2))) {
+      this.emitEvent('touch', { soft: true });
+    }
 
     // Dribble-ball solid goalpost collision (cannot walk ball straight through metallic post!)
     const halfLen = this.cfg.length * 0.5;
@@ -2677,14 +2760,14 @@ export class FootballEngine {
           nextSwitchId: this.teamControl[0].nextSwitchId,
           passPreviewId: this.teamControl[0].passPreviewId,
           chargeAction: this.teamControl[0].chargeAction,
-          charge: clamp(this.teamControl[0].chargeTime / 0.65, 0, 1),
+          charge: clamp(this.teamControl[0].chargeTime / 0.82, 0, 1),
         },
         {
           activeId: this.teamControl[1].activeId,
           nextSwitchId: this.teamControl[1].nextSwitchId,
           passPreviewId: this.teamControl[1].passPreviewId,
           chargeAction: this.teamControl[1].chargeAction,
-          charge: clamp(this.teamControl[1].chargeTime / 0.65, 0, 1),
+          charge: clamp(this.teamControl[1].chargeTime / 0.82, 0, 1),
         },
       ],
       ball: {

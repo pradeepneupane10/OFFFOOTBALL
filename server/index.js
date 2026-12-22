@@ -301,7 +301,7 @@ wss.on('connection', (ws) => {
           {
             ws,
             setSlot: setMySlot,
-            playerName: String(msg.playerName || 'Host').slice(0, 18),
+            playerName: String(msg.playerName || '').trim().slice(0, 18) || 'Host',
             ready: false,
             team,
           },
@@ -341,7 +341,7 @@ wss.on('connection', (ws) => {
       room.slots[openIdx] = {
         ws,
         setSlot: setMySlot,
-        playerName: String(msg.playerName || 'Colleague').slice(0, 18),
+        playerName: String(msg.playerName || '').trim().slice(0, 18) || 'Colleague',
         ready: false,
         team: sanitizeTeam(msg.team, openIdx),
       };
@@ -361,7 +361,10 @@ wss.on('connection', (ws) => {
       if (!slot) return;
       if (msg.team) slot.team = sanitizeTeam(msg.team, mySlot);
       if (typeof msg.ready === 'boolean') slot.ready = msg.ready;
-      if (typeof msg.playerName === 'string') slot.playerName = msg.playerName.slice(0, 18);
+      if (typeof msg.playerName === 'string') {
+        const cleanName = msg.playerName.trim().slice(0, 18);
+        if (cleanName) slot.playerName = cleanName;
+      }
       broadcastRoom(currentRoom, buildLobbyPayload(currentRoom));
       return;
     }
@@ -398,7 +401,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (msg.type === 'return_lobby') {
+    if (msg.type === 'return_lobby' && currentRoom.status === 'PLAYING') {
       stopRoomMatch(currentRoom);
       broadcastRoom(currentRoom, buildLobbyPayload(currentRoom));
       return;

@@ -59,11 +59,12 @@ html, body {
   top: 0;
   left: 0;
   display: none;
+  flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px 2px 4px;
-  border-radius: 999px;
-  background: rgba(7, 13, 25, 0.82);
+  gap: 3px;
+  padding: 2px 8px 3px 5px;
+  border-radius: 12px;
+  background: rgba(7, 13, 25, 0.84);
   border: 1.5px solid #00f5a0;
   font-size: 11px;
   font-weight: 700;
@@ -73,7 +74,55 @@ html, body {
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
 }
 
+.np-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.np-power-wrap {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 78px;
+  padding-top: 1px;
+}
+
+.np-power-track {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.np-power-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+}
+
+.np-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(4, 10, 22, 0.65);
+  pointer-events: none;
+}
+
+.np-power-tag {
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  color: #fde047;
+}
+
 .player-nameplate.is-active {
+  z-index: 12;
   background: rgba(5, 22, 32, 0.94);
   box-shadow: 0 0 14px rgba(0, 245, 160, 0.35);
 }
@@ -97,7 +146,7 @@ html, body {
 /* === TOAST === */
 .toast {
   position: fixed;
-  top: 20px;
+  top: 68px;
   left: 50%;
   transform: translate(-50%, -18px);
   z-index: 200;

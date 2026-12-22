@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SKIN_TONES, HAIR_COLORS, PLAY_STYLES } from '/shared/presets.js';
 
 function lerp(a, b, t) {
@@ -80,7 +84,19 @@ export class StadiumRenderer {
     // Shared procedural PBR normal maps + soft player floodlight contact shadow texture!
     this.clothNormalMap = this._createClothNormalMap();
     this.turfNormalMap = this._createTurfNormalMap();
+    this.hairNormalMap = this._createHairNormalMap();
+    this.armNormalMap = this._createArmNormalMap();
+    this.legNormalMap = this._createLegNormalMap();
+    this.hairTexCache = new Map();
     this.playerShadowTex = this._createSoftShadowTexture();
+
+    // HDR Broadcast Post-Processing Pipeline (MSAA RenderTarget + Selective Floodlight Bloom + ACES Output!)
+    this.composer = null;
+    this.composerRT = null;
+    this.bloomPass = null;
+    if (!this.isMobileGpu) {
+      this._initPostProcessing();
+    }
 
     // Pooled 3D Instanced Turf-Spray & Grass-Blade Particles (ZERO per-frame GC!)
     this.turfParticles = [];
@@ -165,8 +181,38 @@ export class StadiumRenderer {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      if (this.composer) {
+        this.composer.setSize(w, h);
+      }
+      if (this.bloomPass) {
+        this.bloomPass.setSize(w, h);
+      }
     };
     window.addEventListener('resize', this._onResize);
+  }
+
+  _initPostProcessing() {
+    try {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      const pr = this.renderer.getPixelRatio();
+      const maxSamples = this.renderer.capabilities.isWebGL2 ? Math.min(4, this.renderer.capabilities.maxSamples || 0) : 0;
+      this.composerRT = new THREE.WebGLRenderTarget(Math.round(w * pr), Math.round(h * pr), {
+        type: THREE.HalfFloatType,
+        samples: maxSamples,
+      });
+      this.composer = new EffectComposer(this.renderer, this.composerRT);
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.26, 0.42, 1.15);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    } catch (err) {
+      console.warn('Post-processing bloom unavailable, falling back to direct renderer:', err);
+      this.composer = null;
+      this.bloomPass = null;
+    }
   }
 
   _loadBlenderFootballerModel() {
@@ -198,7 +244,17 @@ export class StadiumRenderer {
     if (this.envRT) this.envRT.dispose();
     if (this.clothNormalMap) this.clothNormalMap.dispose();
     if (this.turfNormalMap) this.turfNormalMap.dispose();
+    if (this.hairNormalMap) this.hairNormalMap.dispose();
+    if (this.armNormalMap) this.armNormalMap.dispose();
+    if (this.legNormalMap) this.legNormalMap.dispose();
+    for (const ht of this.hairTexCache.values()) {
+      if (ht && typeof ht.dispose === 'function') ht.dispose();
+    }
+    this.hairTexCache.clear();
     if (this.playerShadowTex) this.playerShadowTex.dispose();
+    if (this.bloomPass && typeof this.bloomPass.dispose === 'function') this.bloomPass.dispose();
+    if (this.composer && typeof this.composer.dispose === 'function') this.composer.dispose();
+    if (this.composerRT) this.composerRT.dispose();
     if (this.turfParticleMesh) {
       this.turfParticleMesh.geometry.dispose();
       this.turfParticleMesh.material.dispose();
@@ -317,9 +373,159 @@ export class StadiumRenderer {
     return tex;
   }
 
-  // ===========================================================================
-  // ATMOSPHERIC STADIUM SKY DOME (Rich Broadcast Twilight / Sunny Sky!)
-  // ===========================================================================
+  _createHairNormalMap() {
+    const S = 256;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(S, S);
+    const d = img.data;
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        // Directional vertical hair strand ridges + gentle organic wave -> realistic anisotropic specular!
+        const wave = Math.sin(y * 0.098 + Math.sin(x * 0.12) * 1.5) * 0.6;
+        const strandX = Math.sin((x + wave * 3.0) * 1.35) * 0.42 + Math.sin(x * 0.55) * 0.22;
+        const strandY = Math.cos(y * 0.14 + x * 0.08) * 0.12;
+        const nx = Math.max(-1, Math.min(1, strandX));
+        const ny = Math.max(-1, Math.min(1, strandY));
+        const nz = Math.sqrt(Math.max(0.15, 1 - nx * nx - ny * ny));
+        const idx = (y * S + x) * 4;
+        d[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+        d[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        d[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 2);
+    tex.flipY = false;
+    return tex;
+  }
+
+  _createArmNormalMap() {
+    const S = 256;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(S, S);
+    const d = img.data;
+    for (let y = 0; y < S; y++) {
+      const isSleeve = y < 72; // top 28% = woven jersey sleeve; lower 72% = athletic skin & tape
+      const isCuff = y >= 62 && y < 74;
+      const isTape = y >= 200 && y <= 218;
+      for (let x = 0; x < S; x++) {
+        let nx = 0;
+        let ny = 0;
+        if (isCuff) {
+          nx = Math.sin(x * 1.8) * 0.28;
+          ny = Math.sin(y * 0.9) * 0.25;
+        } else if (isSleeve) {
+          nx = Math.sin(x * 1.6) * 0.16 + Math.sin(x * 0.14 + y * 0.08) * 0.18;
+          ny = Math.sin(y * 1.6) * 0.14;
+        } else if (isTape) {
+          ny = Math.sin(y * 1.9) * 0.18;
+        } else {
+          // Subtle fine skin grain
+          nx = Math.sin(x * 0.9 + y * 0.3) * 0.04;
+          ny = Math.cos(y * 0.9 - x * 0.4) * 0.04;
+        }
+        const nz = Math.sqrt(Math.max(0.2, 1 - nx * nx - ny * ny));
+        const idx = (y * S + x) * 4;
+        d[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+        d[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        d[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.flipY = false;
+    return tex;
+  }
+
+  _createLegNormalMap() {
+    const S = 256;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(S, S);
+    const d = img.data;
+    for (let y = 0; y < S; y++) {
+      const isShorts = y < 74;
+      const isSocks = y >= 158 && y < 228;
+      const isAnkleTape = y >= 228 && y <= 249;
+      for (let x = 0; x < S; x++) {
+        let nx = 0;
+        let ny = 0;
+        if (isShorts) {
+          nx = Math.sin(x * 1.4) * 0.14 + Math.sin(x * 0.18) * 0.22;
+          ny = Math.sin(y * 1.4) * 0.12;
+        } else if (isSocks) {
+          // Pro ribbed vertical sock knit texture!
+          nx = Math.sin(x * 1.9) * 0.32;
+          ny = Math.sin(y * 1.4) * 0.10;
+        } else if (isAnkleTape) {
+          // Wrapped athletic ankle-tape horizontal ridges!
+          ny = Math.sin(y * 2.1) * 0.24;
+        } else {
+          nx = Math.sin(x * 0.8 + y * 0.4) * 0.04;
+          ny = Math.cos(y * 0.8 - x * 0.3) * 0.04;
+        }
+        const nz = Math.sqrt(Math.max(0.2, 1 - nx * nx - ny * ny));
+        const idx = (y * S + x) * 4;
+        d[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+        d[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        d[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.flipY = false;
+    return tex;
+  }
+
+  _getHairTexture(hairHex) {
+    if (this.hairTexCache.has(hairHex)) return this.hairTexCache.get(hairHex);
+    const S = 256;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = hairHex;
+    ctx.fillRect(0, 0, S, S);
+
+    const rand = mulberry32(hairHex.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 17));
+    // Rich multi-tone vertical hair strands & subtle stadium specular root-to-tip sheen
+    for (let i = 0; i < 420; i++) {
+      const x = rand() * S;
+      const w = 0.8 + rand() * 2.2;
+      const light = rand() > 0.45;
+      ctx.fillStyle = light ? 'rgba(255, 245, 232, 0.14)' : 'rgba(0, 0, 0, 0.22)';
+      ctx.fillRect(x, 0, w, S);
+    }
+    // Root-to-crown natural depth gradient
+    const g = ctx.createLinearGradient(0, 0, 0, S);
+    g.addColorStop(0.0, 'rgba(255, 255, 255, 0.12)');
+    g.addColorStop(0.55, 'rgba(0, 0, 0, 0.04)');
+    g.addColorStop(1.0, 'rgba(0, 0, 0, 0.30)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, S, S);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.flipY = false;
+    this.hairTexCache.set(hairHex, tex);
+    return tex;
+  }
   _initSkyDome() {
     const geo = new THREE.SphereGeometry(285, 32, 20);
     const mat = new THREE.MeshBasicMaterial({
@@ -470,6 +676,10 @@ export class StadiumRenderer {
       this.fillLight.color.setHex(0x9ed0ff);
       this.fillLight.intensity = 0.55;
       this.rimLight.intensity = 0.35;
+      if (this.bloomPass) {
+        this.bloomPass.strength = 0.14;
+        this.bloomPass.threshold = 1.25;
+      }
     } else {
       this.scene.background = new THREE.Color(0x0b172c);
       this.scene.fog = new THREE.FogExp2(0x0e1d36, 0.0028);
@@ -483,6 +693,10 @@ export class StadiumRenderer {
       this.fillLight.color.setHex(0x9cc8ff);
       this.fillLight.intensity = 0.76;
       this.rimLight.intensity = 0.48;
+      if (this.bloomPass) {
+        this.bloomPass.strength = 0.26;
+        this.bloomPass.threshold = 1.15;
+      }
     }
     for (const beam of this.floodlightBeams) {
       beam.visible = !isDay;
@@ -1047,45 +1261,43 @@ export class StadiumRenderer {
   }
 
   // ===========================================================================
-  // PHOTOREALISTIC PROCEDURAL CROWD STAND TEXTURE (Eliminates 1991 LEGO Cubes!)
+  // HD 2048x1024 PHOTOREALISTIC PROCEDURAL CROWD STAND TEXTURE
   // ===========================================================================
   _createCrowdStandTexture(teamA, teamB, primaryBias = 0) {
-    const W = 1024;
-    const H = 512;
+    const W = this.isMobileGpu ? 1024 : 2048;
+    const H = this.isMobileGpu ? 512 : 1024;
+    const sc = W / 1024;
     const c = document.createElement('canvas');
     c.width = W;
     c.height = H;
     const ctx = c.getContext('2d');
+    ctx.scale(sc, sc);
     const rand = mulberry32(primaryBias === 1 ? 8801 : primaryBias === 2 ? 9902 : 7703);
 
     // Concrete tiered bowl base
     ctx.fillStyle = '#0e1726';
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, 1024, 512);
 
-    const rows = 18;
-    const rowH = H / rows;
+    const rows = 20;
+    const rowH = 512 / rows;
     const skinTones = ['#d8a984', '#c58f6a', '#e6be9a', '#8d5d3f', '#b57d59', '#f0cfb2'];
     const darkCoats = ['#111827', '#1e293b', '#273142', '#172033', '#2d3748', '#0f172a', '#374151', '#1c2434'];
 
     const colA = new THREE.Color(teamA.primaryColor);
     const colB = new THREE.Color(teamB.primaryColor);
-    // Slightly desaturate & tone crowd jerseys for realistic night-stadium depth (never neon!)
     const jerseyA = `#${colA.clone().lerp(new THREE.Color('#182232'), 0.25).getHexString()}`;
     const jerseyB = `#${colB.clone().lerp(new THREE.Color('#182232'), 0.25).getHexString()}`;
 
-    // Vertical stadium stairway aisles
     const aisleXs = [128, 340, 512, 684, 896];
     const isNearAisle = (x) => aisleXs.some((ax) => Math.abs(x - ax) < 16);
 
     for (let r = 0; r < rows; r++) {
       const yTop = r * rowH;
-      // Concrete tier step riser
       ctx.fillStyle = r % 2 === 0 ? '#141f31' : '#101a2a';
-      ctx.fillRect(0, yTop, W, rowH);
+      ctx.fillRect(0, yTop, 1024, rowH);
       ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      ctx.fillRect(0, yTop, W, 3);
+      ctx.fillRect(0, yTop, 1024, 3);
 
-      // Yellow safety concrete aisle stairs
       for (const ax of aisleXs) {
         ctx.fillStyle = '#253247';
         ctx.fillRect(ax - 13, yTop, 26, rowH);
@@ -1093,24 +1305,22 @@ export class StadiumRenderer {
         ctx.fillRect(ax - 12, yTop + rowH - 3, 24, 2);
       }
 
-      // Densely packed realistic seated & cheering spectators!
-      const fanStep = 8.4;
-      for (let x = 5; x < W - 5; x += fanStep) {
+      const fanStep = 7.6;
+      for (let x = 5; x < 1019; x += fanStep) {
         if (isNearAisle(x)) continue;
-        if (rand() < 0.08) {
-          // Empty stadium seat shell
+        if (rand() < 0.07) {
           ctx.fillStyle = '#1d2d44';
-          ctx.fillRect(x - 3, yTop + 8, 6, rowH - 10);
+          ctx.fillRect(x - 3, yTop + 7, 6, rowH - 9);
           continue;
         }
-        const jx = x + (rand() - 0.5) * 2.5;
-        const jy = yTop + 6 + rand() * 4;
+        const jx = x + (rand() - 0.5) * 2.2;
+        const jy = yTop + 5 + rand() * 3.5;
         const roll = rand();
         let shirtCol;
         if (primaryBias === 1) {
-          shirtCol = roll < 0.44 ? jerseyA : roll < 0.54 ? '#dbe4ee' : darkCoats[(rand() * darkCoats.length) | 0];
+          shirtCol = roll < 0.45 ? jerseyA : roll < 0.55 ? '#dbe4ee' : darkCoats[(rand() * darkCoats.length) | 0];
         } else if (primaryBias === 2) {
-          shirtCol = roll < 0.44 ? jerseyB : roll < 0.54 ? '#dbe4ee' : darkCoats[(rand() * darkCoats.length) | 0];
+          shirtCol = roll < 0.45 ? jerseyB : roll < 0.55 ? '#dbe4ee' : darkCoats[(rand() * darkCoats.length) | 0];
         } else {
           shirtCol =
             roll < 0.24
@@ -1122,45 +1332,40 @@ export class StadiumRenderer {
               : darkCoats[(rand() * darkCoats.length) | 0];
         }
 
-        // Rounded shoulders / torso silhouette
         ctx.fillStyle = shirtCol;
         ctx.beginPath();
-        ctx.ellipse(jx, jy + 10, 4.4, 7.5, 0, Math.PI, Math.PI * 2);
+        ctx.ellipse(jx, jy + 9.5, 4.1, 7.0, 0, Math.PI, Math.PI * 2);
         ctx.fill();
-        ctx.fillRect(jx - 4.4, jy + 10, 8.8, rowH - (jy - yTop) - 6);
+        ctx.fillRect(jx - 4.1, jy + 9.5, 8.2, rowH - (jy - yTop) - 5.5);
 
-        // Subtle club scarf across some fans
-        if (rand() < 0.12) {
+        if (rand() < 0.14) {
           ctx.fillStyle = primaryBias === 2 ? teamB.secondaryColor : teamA.secondaryColor;
-          ctx.fillRect(jx - 3.5, jy + 7, 7, 2.2);
+          ctx.fillRect(jx - 3.4, jy + 6.5, 6.8, 2.2);
         }
 
-        // Realistic head & hair crown
         const skin = skinTones[(rand() * skinTones.length) | 0];
         ctx.fillStyle = skin;
         ctx.beginPath();
-        ctx.arc(jx, jy + 1.5, 2.7, 0, Math.PI * 2);
+        ctx.arc(jx, jy + 1.4, 2.5, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = rand() < 0.78 ? '#151210' : '#4a3728';
+        ctx.fillStyle = rand() < 0.76 ? '#151210' : '#4a3728';
         ctx.beginPath();
-        ctx.arc(jx, jy + 0.5, 2.7, Math.PI, Math.PI * 2);
+        ctx.arc(jx, jy + 0.4, 2.5, Math.PI, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    // Authentic overhead stadium roof shadow falloff (upper rows tucked beneath canopy!)
-    const shadowGrad = ctx.createLinearGradient(0, 0, 0, H);
+    const shadowGrad = ctx.createLinearGradient(0, 0, 0, 512);
     shadowGrad.addColorStop(0.0, 'rgba(3, 8, 18, 0.72)');
     shadowGrad.addColorStop(0.32, 'rgba(6, 12, 24, 0.28)');
     shadowGrad.addColorStop(0.82, 'rgba(0, 0, 0, 0.04)');
     shadowGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.35)');
     ctx.fillStyle = shadowGrad;
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, 1024, 512);
 
-    // Subtle fan banners draped over front concrete fascia
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fillRect(0, H - 18, W, 18);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.fillRect(0, 494, 1024, 18);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -1619,8 +1824,8 @@ export class StadiumRenderer {
     const concreteMat = this._track(new THREE.MeshStandardMaterial({ color: 0x162030, roughness: 0.88, metalness: 0.1 }));
     const steelTrussMat = this._track(new THREE.MeshStandardMaterial({ color: 0xdce6f2, roughness: 0.35, metalness: 0.55 }));
     const roofCanopyMat = this._track(new THREE.MeshStandardMaterial({ color: 0x152033, roughness: 0.52, metalness: 0.38 }));
-    const vipMat = this._track(new THREE.MeshBasicMaterial({ map: vipTex }));
-    const stripLightMat = this._track(new THREE.MeshBasicMaterial({ color: 0xeef6ff }));
+    const vipMat = this._track(new THREE.MeshBasicMaterial({ map: vipTex, color: new THREE.Color(1.18, 1.14, 1.06) }));
+    const stripLightMat = this._track(new THREE.MeshBasicMaterial({ color: new THREE.Color(1.75, 1.95, 2.25), toneMapped: false }));
 
     const flashPositions = [];
     const rand = mulberry32(2026);
@@ -1812,9 +2017,9 @@ export class StadiumRenderer {
       this.stadiumGroup.add(this.flashMesh);
     }
 
-    // 9. 4 CORNER FLOODLIGHT TOWERS + SOFT VOLUMETRIC NIGHT HAZE BEAMS!
+    // 9. 4 CORNER FLOODLIGHT TOWERS + HDR BLOOM LAMPS + SOFT VOLUMETRIC NIGHT HAZE BEAMS!
     const towerMat = this._track(new THREE.MeshStandardMaterial({ color: 0x263448, metalness: 0.62, roughness: 0.38 }));
-    const lampMat = this._track(new THREE.MeshBasicMaterial({ color: 0xf7fbff }));
+    const lampMat = this._track(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.65, 3.0), toneMapped: false }));
     const beamTex = this._track(this._createVolumetricBeamTexture());
     const beamMat = this._track(
       new THREE.MeshBasicMaterial({
@@ -1982,19 +2187,19 @@ export class StadiumRenderer {
     ctx.globalAlpha = 1.0;
 
     // === RIGHT HALF (512..1024): BACK OF JERSEY (LEGEND NAME & BOLD HEAT-PRESSED NUMBER) ===
-    const displayName = String(name || '').toUpperCase().slice(0, 13);
-    ctx.font = '900 56px "Segoe UI", system-ui, sans-serif';
+    const displayName = String(name || '').toUpperCase().slice(0, 12);
+    ctx.font = '900 72px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = secondaryHex;
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = 'rgba(0,0,0,0.34)';
-    ctx.strokeText(displayName, 768, 236);
-    ctx.fillText(displayName, 768, 236);
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = 'rgba(0,0,0,0.42)';
+    ctx.strokeText(displayName, 768, 224);
+    ctx.fillText(displayName, 768, 224);
 
-    ctx.font = '900 320px "Segoe UI", system-ui, sans-serif';
+    ctx.font = '900 330px "Segoe UI", system-ui, sans-serif';
     ctx.lineWidth = 14;
-    ctx.strokeStyle = 'rgba(0,0,0,0.36)';
-    ctx.strokeText(String(number), 768, 560);
-    ctx.fillText(String(number), 768, 560);
+    ctx.strokeStyle = 'rgba(0,0,0,0.40)';
+    ctx.strokeText(String(number), 768, 562);
+    ctx.fillText(String(number), 768, 562);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -2004,129 +2209,596 @@ export class StadiumRenderer {
   }
 
   // ===========================================================================
-  // 512x512 REALISTIC NATURAL FACE TEXTURE (Seamless Skin Edges + Sculpted Depth!)
+  // 1024x1024 2-ZONE REALISTIC HEAD ATLAS (Front Face + Back/Nape Fade Hairline!)
+  //   Left Half  (x: 0..512)   = FRONT FACE (feathered brows, detailed iris, nostrils, lips, beard)
+  //   Right Half (x: 512..1024) = BACK & SIDES OF SKULL (tapered barber fade, nape hairline, ears!)
   // ===========================================================================
-  _createFaceTexture(skinHex, hairHex, hasBeard) {
+  _createFaceTexture(skinHex, hairHex, hasBeard, hairStyle = 'short') {
+    const W = 1024;
+    const H = 1024;
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 512;
+    c.width = W;
+    c.height = H;
     const ctx = c.getContext('2d');
 
-    // Pure seamless skinHex base (edges stay 100% pure skinHex so back/sides of head match neck!)
+    // Pure seamless skinHex base across full atlas
     ctx.fillStyle = skinHex;
-    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillRect(0, 0, W, H);
 
-    // Subtle natural T-zone highlight & soft cheekbone/jaw contour ONLY in central facial zone
-    const hi = ctx.createRadialGradient(256, 220, 18, 256, 250, 175);
-    hi.addColorStop(0, 'rgba(255, 245, 235, 0.14)');
-    hi.addColorStop(0.65, 'rgba(255, 245, 235, 0.03)');
+    // Subtle skin warmth & pore tonal variation
+    const rand = mulberry32(skinHex.charCodeAt(1) * 131 + hairHex.charCodeAt(1) * 17);
+    for (let i = 0; i < 650; i++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255, 240, 225, 0.035)' : 'rgba(60, 28, 12, 0.035)';
+      ctx.fillRect(rand() * W, rand() * H, 4 + rand() * 8, 4 + rand() * 8);
+    }
+
+    // ==================== LEFT HALF (0..512): FRONT FACE ====================
+    // Forehead & nose bridge T-zone floodlight highlight
+    const hi = ctx.createRadialGradient(256, 395, 24, 256, 470, 210);
+    hi.addColorStop(0, 'rgba(255, 248, 238, 0.16)');
+    hi.addColorStop(0.55, 'rgba(255, 244, 230, 0.05)');
     hi.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = hi;
-    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillRect(0, 0, 512, H);
 
-    // Soft anatomical eye socket shadows
-    for (const ex of [188, 324]) {
-      const es = ctx.createRadialGradient(ex, 236, 8, ex, 236, 48);
-      es.addColorStop(0, 'rgba(55, 26, 14, 0.18)');
+    // Natural front hairline fade along top forehead (skipped for bald legends!)
+    if (hairStyle !== 'bald') {
+      const fhGrad = ctx.createLinearGradient(0, 90, 0, 270);
+      fhGrad.addColorStop(0.0, hairHex);
+      fhGrad.addColorStop(0.52, hairHex);
+      fhGrad.addColorStop(1.0, 'rgba(0,0,0,0)');
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = fhGrad;
+      ctx.beginPath();
+      ctx.ellipse(256, 130, 235, 135, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Sculpted orbital eye-socket ambient occlusion shadows (x = 180, 332; y = 490)
+    for (const ex of [180, 332]) {
+      const es = ctx.createRadialGradient(ex, 488, 10, ex, 488, 62);
+      es.addColorStop(0, 'rgba(55, 26, 14, 0.24)');
+      es.addColorStop(0.7, 'rgba(55, 26, 14, 0.08)');
       es.addColorStop(1, 'rgba(55, 26, 14, 0)');
       ctx.fillStyle = es;
       ctx.beginPath();
-      ctx.ellipse(ex, 236, 48, 32, 0, 0, Math.PI * 2);
+      ctx.ellipse(ex, 488, 60, 42, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Subtle warm cheek flush
-    ctx.fillStyle = 'rgba(205, 82, 68, 0.08)';
+    // Warm athletic cheekbone flush & jawline contour
+    ctx.fillStyle = 'rgba(210, 82, 66, 0.09)';
     ctx.beginPath();
-    ctx.ellipse(164, 294, 42, 26, 0, 0, Math.PI * 2);
+    ctx.ellipse(142, 605, 52, 34, -0.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.ellipse(348, 294, 42, 26, 0, 0, Math.PI * 2);
+    ctx.ellipse(370, 605, 52, 34, 0.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Sculpted Athletic Eyebrows
+    // Sculpted Feathered Athletic Eyebrows (y ~ 410)
     ctx.strokeStyle = hairHex;
-    ctx.lineWidth = 12;
     ctx.lineCap = 'round';
+    ctx.lineWidth = 17;
     ctx.beginPath();
-    ctx.moveTo(148, 206);
-    ctx.quadraticCurveTo(188, 190, 224, 204);
+    ctx.moveTo(132, 426);
+    ctx.quadraticCurveTo(178, 396, 224, 418);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(288, 204);
-    ctx.quadraticCurveTo(324, 190, 364, 206);
+    ctx.moveTo(288, 418);
+    ctx.quadraticCurveTo(334, 396, 380, 426);
     ctx.stroke();
 
-    // Realistic Detailed Eyes (Sclera + Iris + Pupil + Subtle Floodlight Catchlight + Lash Line)
-    for (const ex of [188, 324]) {
-      ctx.fillStyle = '#f2f4f7';
+    // Fine individual brow hair strokes
+    ctx.lineWidth = 3.2;
+    ctx.globalAlpha = 0.45;
+    for (let i = 0; i < 12; i++) {
+      const bx1 = 138 + i * 7;
       ctx.beginPath();
-      ctx.ellipse(ex, 240, 28, 16, 0, 0, Math.PI * 2);
+      ctx.moveTo(bx1, 422 - Math.sin((i / 12) * Math.PI) * 14);
+      ctx.lineTo(bx1 + 6, 408 - Math.sin((i / 12) * Math.PI) * 14);
+      ctx.stroke();
+      const bx2 = 292 + i * 7;
+      ctx.beginPath();
+      ctx.moveTo(bx2, 414 - Math.sin((i / 12) * Math.PI) * 14);
+      ctx.lineTo(bx2 - 6, 400 - Math.sin((i / 12) * Math.PI) * 14);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1.0;
+
+    // Photorealistic Detailed Eyes (Upper Eyelid Crease + Sclera + Limbal Ring + Iris + Pupil + Dual Catchlight)
+    for (const ex of [180, 332]) {
+      // Upper eyelid crease
+      ctx.strokeStyle = 'rgba(45, 22, 12, 0.48)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(ex, 496, 42, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+
+      // Sclera (slightly shaded warm white, never cartoonish pure #fff)
+      ctx.fillStyle = '#eceff3';
+      ctx.beginPath();
+      ctx.ellipse(ex, 492, 34, 19, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#332218';
+      // Subtle upper lid shadow cast across top of sclera
+      ctx.fillStyle = 'rgba(30, 18, 12, 0.22)';
       ctx.beginPath();
-      ctx.arc(ex, 240, 13, 0, Math.PI * 2);
+      ctx.ellipse(ex, 480, 32, 8, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#09090b';
+      // Dark limbal outer ring + warm hazel/brown iris + crisp pupil
+      ctx.fillStyle = '#1b120d';
       ctx.beginPath();
-      ctx.arc(ex, 240, 6.8, 0, Math.PI * 2);
+      ctx.arc(ex, 492, 16.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#4a3121';
+      ctx.beginPath();
+      ctx.arc(ex, 492, 13.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#070709';
+      ctx.beginPath();
+      ctx.arc(ex, 492, 7.6, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      // Stadium floodlight specular catchlights
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
       ctx.beginPath();
-      ctx.arc(ex - 4.5, 235, 3.6, 0, Math.PI * 2);
+      ctx.arc(ex - 5, 486, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(200, 235, 255, 0.55)';
+      ctx.beginPath();
+      ctx.arc(ex + 5, 496, 2.0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = 'rgba(20, 12, 8, 0.78)';
-      ctx.lineWidth = 4.6;
+      // Crisp upper lash line + subtle lower lash rim
+      ctx.strokeStyle = 'rgba(18, 10, 6, 0.86)';
+      ctx.lineWidth = 6.2;
       ctx.beginPath();
-      ctx.arc(ex, 244, 28, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.arc(ex, 498, 35, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(55, 28, 18, 0.34)';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(ex, 486, 33, Math.PI * 0.16, Math.PI * 0.84);
       ctx.stroke();
     }
 
-    // Nose bridge highlight & subtle underside shadow
-    ctx.fillStyle = 'rgba(255, 248, 240, 0.14)';
+    // Sculpted Nose Bridge Highlight, Side Shadows & Nostrils (y ~ 530..668)
+    ctx.fillStyle = 'rgba(255, 248, 240, 0.18)';
     ctx.beginPath();
-    ctx.ellipse(256, 274, 8, 28, 0, 0, Math.PI * 2);
+    ctx.ellipse(256, 565, 11, 56, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(65, 30, 14, 0.24)';
+    ctx.fillStyle = 'rgba(70, 32, 16, 0.18)';
     ctx.beginPath();
-    ctx.ellipse(256, 312, 22, 10, 0, 0, Math.PI * 2);
+    ctx.ellipse(234, 588, 12, 52, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(278, 588, 12, 52, -0.12, 0, Math.PI * 2);
+    ctx.fill();
+    // Nose base shadow + authentic nostrils
+    ctx.fillStyle = 'rgba(65, 28, 14, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(256, 658, 32, 14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(35, 14, 8, 0.58)';
+    ctx.beginPath();
+    ctx.ellipse(240, 660, 9, 5.5, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(272, 660, 9, 5.5, 0.25, 0, Math.PI * 2);
     ctx.fill();
 
-    // Natural Shaded Lips / Mouth
-    ctx.fillStyle = 'rgba(148, 68, 56, 0.42)';
+    // Philtrum dip & Natural Shaded Upper/Lower Lips (y ~ 772)
+    ctx.fillStyle = 'rgba(60, 26, 14, 0.12)';
+    ctx.fillRect(248, 675, 16, 62);
+    // Upper lip (slightly deeper)
+    ctx.fillStyle = 'rgba(138, 58, 48, 0.50)';
     ctx.beginPath();
-    ctx.ellipse(256, 362, 38, 12, 0, 0, Math.PI * 2);
+    ctx.moveTo(206, 772);
+    ctx.quadraticCurveTo(234, 750, 256, 760);
+    ctx.quadraticCurveTo(278, 750, 306, 772);
+    ctx.quadraticCurveTo(256, 780, 206, 772);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(92, 36, 28, 0.78)';
-    ctx.lineWidth = 5;
+    // Lower lip (fuller with subtle highlight)
+    ctx.fillStyle = 'rgba(165, 78, 64, 0.44)';
+    ctx.beginPath();
+    ctx.ellipse(256, 782, 46, 14, 0, 0, Math.PI);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 235, 225, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(256, 784, 24, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Lip parting line
+    ctx.strokeStyle = 'rgba(72, 26, 20, 0.80)';
+    ctx.lineWidth = 4.6;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(214, 362);
-    ctx.quadraticCurveTo(256, 370, 298, 362);
+    ctx.moveTo(206, 772);
+    ctx.quadraticCurveTo(256, 780, 306, 772);
     ctx.stroke();
 
-    // Optional clean athletic stubble/beard shading around jaw & chin (kept well inside UV center!)
+    // Natural Jawline / Beard Stubble Shading (kept strictly inside front half x < 480!)
     if (hasBeard) {
-      const bg = ctx.createRadialGradient(256, 404, 22, 256, 404, 118);
+      const bg = ctx.createRadialGradient(256, 845, 34, 256, 845, 165);
       bg.addColorStop(0, hairHex);
-      bg.addColorStop(0.75, hairHex);
+      bg.addColorStop(0.72, hairHex);
       bg.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.save();
-      ctx.globalAlpha = 0.34;
+      ctx.globalAlpha = 0.44;
       ctx.fillStyle = bg;
       ctx.beginPath();
-      ctx.ellipse(256, 404, 116, 78, 0, 0, Math.PI * 2);
+      ctx.ellipse(256, 848, 162, 118, 0, 0, Math.PI * 2);
       ctx.fill();
+      // Fine stubble stipple dots
+      ctx.fillStyle = hairHex;
+      ctx.globalAlpha = 0.36;
+      for (let i = 0; i < 420; i++) {
+        const ang = rand() * Math.PI * 2;
+        const rad = Math.sqrt(rand());
+        const sx = 256 + Math.cos(ang) * rad * 150;
+        const sy = 842 + Math.sin(ang) * rad * 104;
+        if (sy > 745 && sy < 802 && Math.abs(sx - 256) < 54) continue;
+        ctx.fillRect(sx, sy, 2.5, 2.5);
+      }
       ctx.restore();
+    }
+
+    // ==================== RIGHT HALF (512..1024): BACK & SIDES OF HEAD + EARS ====================
+    // Authentic modern pro footballer barber skin-fade & clean nape hairline!
+    if (hairStyle !== 'bald') {
+      const fadeGrad = ctx.createLinearGradient(0, 120, 0, 760);
+      fadeGrad.addColorStop(0.0, hairHex);
+      fadeGrad.addColorStop(0.56, hairHex);
+      fadeGrad.addColorStop(0.78, 'rgba(20, 14, 10, 0.32)');
+      fadeGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+      ctx.save();
+      ctx.fillStyle = fadeGrad;
+      ctx.fillRect(514, 0, 510, 760);
+
+      // Fine tapered clipper-fade grain along back of head & temple sides!
+      ctx.fillStyle = hairHex;
+      for (let i = 0; i < 950; i++) {
+        const fx = 520 + rand() * 498;
+        const fy = 460 + rand() * 290;
+        const density = Math.max(0, 1 - (fy - 460) / 290);
+        if (rand() < density * 0.85) {
+          ctx.globalAlpha = 0.18 + density * 0.48;
+          ctx.fillRect(fx, fy, 2.5, 4.5);
+        }
+      }
+      ctx.restore();
+    } else {
+      // Subtle athletic crown specular highlight for bald legends (Zidane, Ronaldo Nazario!)
+      const baldHi = ctx.createRadialGradient(768, 220, 20, 768, 260, 200);
+      baldHi.addColorStop(0, 'rgba(255, 248, 240, 0.16)');
+      baldHi.addColorStop(1, 'rgba(255, 248, 240, 0)');
+      ctx.fillStyle = baldHi;
+      ctx.fillRect(512, 0, 512, 520);
+    }
+
+    // Subtle sculpted ear shell shadow contours near outer sides of back atlas
+    for (const earX of [552, 984]) {
+      const eg = ctx.createRadialGradient(earX, 575, 4, earX, 575, 34);
+      eg.addColorStop(0, 'rgba(55, 26, 14, 0.30)');
+      eg.addColorStop(1, 'rgba(55, 26, 14, 0)');
+      ctx.fillStyle = eg;
+      ctx.beginPath();
+      ctx.ellipse(earX, 575, 24, 42, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.flipY = false; // glTF 2.0 standard V-down UV orientation!
+    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    return tex;
+  }
+
+  // ===========================================================================
+  // 512x512 PRO ARM ATLAS (Short Sleeve + League Patch + Cuff + Shaded Muscles + Wrist Tape!)
+  // ===========================================================================
+  _createArmTexture(jerseyHex, accentHex, skinHex, hasWristTape = false) {
+    const W = 512;
+    const H = 512;
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+
+    // Skin base (bicep, elbow, forearm, hand: y = 140..512)
+    ctx.fillStyle = skinHex;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle athletic bicep / forearm muscle specular highlight & underside AO shading
+    const muscleGrad = ctx.createLinearGradient(0, 140, W, 140);
+    muscleGrad.addColorStop(0.0, 'rgba(40, 18, 8, 0.20)');
+    muscleGrad.addColorStop(0.32, 'rgba(255, 245, 232, 0.08)');
+    muscleGrad.addColorStop(0.55, 'rgba(255, 248, 238, 0.14)');
+    muscleGrad.addColorStop(0.82, 'rgba(45, 20, 10, 0.14)');
+    muscleGrad.addColorStop(1.0, 'rgba(40, 18, 8, 0.22)');
+    ctx.fillStyle = muscleGrad;
+    ctx.fillRect(0, 140, W, 372);
+
+    // Subtle elbow crease shading (y ~ 237)
+    const elb = ctx.createLinearGradient(0, 218, 0, 258);
+    elb.addColorStop(0, 'rgba(40, 18, 8, 0)');
+    elb.addColorStop(0.5, 'rgba(40, 18, 8, 0.13)');
+    elb.addColorStop(1, 'rgba(40, 18, 8, 0)');
+    ctx.fillStyle = elb;
+    ctx.fillRect(0, 218, W, 40);
+
+    // Optional authentic pro white athletic wrist tape (y = 403..432)!
+    if (hasWristTape) {
+      ctx.fillStyle = '#eef2f6';
+      ctx.fillRect(0, 403, W, 30);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+      ctx.fillRect(0, 403, W, 3);
+      ctx.fillRect(0, 413, W, 2);
+      ctx.fillRect(0, 423, W, 2);
+      ctx.fillRect(0, 431, W, 3);
+    }
+
+    // === SHORT JERSEY SLEEVE (y = 0..140) ===
+    ctx.fillStyle = jerseyHex;
+    ctx.fillRect(0, 0, W, 140);
+
+    // Jacquard knit weave lines on sleeve
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    for (let x = 0; x < W; x += 24) {
+      ctx.fillRect(x, 0, 8, 140);
+    }
+
+    // Iconic twin contrast shoulder stripes running down outer deltoid (u = 0.5 -> x = 256)
+    ctx.fillStyle = accentHex;
+    ctx.globalAlpha = 0.86;
+    ctx.fillRect(238, 0, 11, 56);
+    ctx.fillRect(263, 0, 11, 56);
+    ctx.globalAlpha = 1.0;
+
+    // Circular Embroidered Champions / League Sleeve Patch right on outer arm (x = 256, y = 84)!
+    ctx.save();
+    ctx.translate(256, 84);
+    ctx.beginPath();
+    ctx.arc(0, 0, 28, 0, Math.PI * 2);
+    ctx.fillStyle = '#0c1b3a';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#f8fafc';
+    ctx.stroke();
+    // Inner Champions Star motif
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const r = k % 2 === 0 ? 17 : 7.5;
+      const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
+      if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp ribbed contrast jersey sleeve cuff (y = 124..140)
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(0, 124, W, 16);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+    ctx.fillRect(0, 122, W, 3);
+
+    // Authentic soft drop shadow cast by sleeve hem onto upper bicep skin!
+    const sh = ctx.createLinearGradient(0, 140, 0, 162);
+    sh.addColorStop(0, 'rgba(0, 0, 0, 0.36)');
+    sh.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = sh;
+    ctx.fillRect(0, 140, W, 22);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
+    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    return tex;
+  }
+
+  // ===========================================================================
+  // 512x512 PRO LEG ATLAS (Tailored Shorts + Side Stripes + Number + Quads + Ribbed Socks + Ankle Tape!)
+  //   u = 0.25 (x = 128) = FRONT (shorts number, kneecap, shin guard!)
+  //   u = 0.50 (x = 256) = OUTER (iconic contrast shorts side stripes!)
+  // ===========================================================================
+  _createLegTexture(shortsHex, accentHex, skinHex, sockHex, number) {
+    const W = 512;
+    const H = 512;
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+
+    // 1. Athletic Thigh & Knee Skin (y = 147..317)
+    ctx.fillStyle = skinHex;
+    ctx.fillRect(0, 0, W, H);
+
+    // Muscular quad highlight (front x=128) + hamstring/inner thigh shadow depth
+    const quadHi = ctx.createRadialGradient(132, 220, 16, 132, 225, 96);
+    quadHi.addColorStop(0, 'rgba(255, 246, 234, 0.16)');
+    quadHi.addColorStop(1, 'rgba(255, 246, 234, 0)');
+    ctx.fillStyle = quadHi;
+    ctx.fillRect(0, 147, W, 170);
+
+    // Defined anatomical patella (kneecap highlight + tendon crease at x=128, y=268)
+    ctx.fillStyle = 'rgba(255, 244, 230, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(128, 266, 28, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(50, 22, 12, 0.18)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(128, 268, 30, Math.PI * 0.18, Math.PI * 0.82);
+    ctx.stroke();
+
+    // 2. TAILORED ATHLETIC CLUB SHORTS (y = 0..147)
+    ctx.fillStyle = shortsHex;
+    ctx.fillRect(0, 0, W, 147);
+
+    // Subtle fabric fold shading on shorts
+    const shGrad = ctx.createLinearGradient(0, 0, 0, 147);
+    shGrad.addColorStop(0.0, 'rgba(0, 0, 0, 0.20)');
+    shGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.04)');
+    shGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.22)');
+    ctx.fillStyle = shGrad;
+    ctx.fillRect(0, 0, W, 147);
+
+    // Iconic triple athletic contrast side stripes down OUTER thigh (u = 0.5 -> x = 256)
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(232, 0, 11, 145);
+    ctx.fillRect(250, 0, 12, 145);
+    ctx.fillRect(269, 0, 11, 145);
+
+    // Crisp Shorts Contrast Hem Band (y = 135..147)
+    ctx.fillStyle = accentHex;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(0, 136, W, 11);
+    ctx.globalAlpha = 1.0;
+
+    // Authentic FIFA/World-Cup Player Number printed on front-outer thigh (x = 166, y = 92)!
+    ctx.font = '900 44px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = accentHex;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.strokeText(String(number), 166, 92);
+    ctx.fillText(String(number), 166, 92);
+
+    // Soft drop shadow cast by shorts hem onto thigh skin!
+    const hemSh = ctx.createLinearGradient(0, 147, 0, 172);
+    hemSh.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+    hemSh.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = hemSh;
+    ctx.fillRect(0, 147, W, 25);
+
+    // 3. PRO RIBBED FOOTBALL SOCKS + SHIN GUARD + WHITE ATHLETIC ANKLE TAPE (y = 317..512)
+    ctx.fillStyle = sockHex;
+    ctx.fillRect(0, 317, W, 195);
+
+    // Fine vertical ribbed sock knit texture
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.12)';
+    for (let x = 0; x < W; x += 8) {
+      ctx.fillRect(x, 317, 3, 195);
+    }
+
+    // Double pro fold-over contrast sock hoops near knee!
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(0, 324, W, 11);
+    ctx.fillRect(0, 342, W, 7);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    ctx.fillRect(0, 317, W, 4);
+
+    // Subtle shin-guard contour highlight down front shin (x = 128, y = 360..448)
+    const sgHi = ctx.createRadialGradient(128, 405, 8, 128, 405, 58);
+    sgHi.addColorStop(0, 'rgba(255, 255, 255, 0.15)');
+    sgHi.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = sgHi;
+    ctx.fillRect(60, 355, 140, 100);
+
+    // CRISP WHITE PRO ATHLETIC ANKLE TAPE WRAP right above the boot (y = 458..497)!
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(0, 458, W, 39);
+    // Overlapping tape wrap seams & subtle shade
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+    ctx.fillRect(0, 458, W, 3);
+    ctx.fillRect(0, 471, W, 2);
+    ctx.fillRect(0, 484, W, 2);
+    ctx.fillRect(0, 495, W, 3);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
+    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    return tex;
+  }
+
+  // ===========================================================================
+  // 512x256 AERODYNAMIC SPEED-BOOT ATLAS (Knit Upper + Swoosh + Laces + Metallic Soleplate!)
+  //   U: 0 (heel) -> 1 (toe); V: 0 (top collar) -> 1 (soleplate)
+  // ===========================================================================
+  _createBootTexture(bootAccentHex) {
+    const W = 512;
+    const H = 256;
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+
+    // Sleek dark carbon-knit upper base
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, '#0b1120');
+    grad.addColorStop(0.55, '#162135');
+    grad.addColorStop(1, '#0c1322');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Diagonal flyknit micro-mesh pattern
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.lineWidth = 2;
+    for (let x = -256; x < W + 256; x += 14) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 140, H);
+      ctx.stroke();
+    }
+
+    // Knitted ankle collar trim (top y = 0..42)
+    ctx.fillStyle = bootAccentHex;
+    ctx.globalAlpha = 0.90;
+    ctx.fillRect(0, 0, 175, 24);
+    ctx.globalAlpha = 1.0;
+
+    // Bold aerodynamic side speed-flash / swoosh in Legend's signature boot color!
+    ctx.fillStyle = bootAccentHex;
+    ctx.beginPath();
+    ctx.moveTo(56, 152);
+    ctx.quadraticCurveTo(210, 108, 436, 128);
+    ctx.lineTo(418, 156);
+    ctx.quadraticCurveTo(222, 150, 72, 186);
+    ctx.closePath();
+    ctx.fill();
+
+    // Secondary crisp white speed stripe
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.beginPath();
+    ctx.moveTo(118, 178);
+    ctx.quadraticCurveTo(245, 160, 392, 168);
+    ctx.lineTo(380, 180);
+    ctx.quadraticCurveTo(242, 174, 124, 190);
+    ctx.closePath();
+    ctx.fill();
+
+    // Precision crossed speed-laces on instep tongue (x = 185..360, y = 26..86)
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 5; i++) {
+      const lx = 198 + i * 32;
+      ctx.beginPath();
+      ctx.moveTo(lx, 32);
+      ctx.lineTo(lx + 18, 76);
+      ctx.moveTo(lx + 18, 32);
+      ctx.lineTo(lx, 76);
+      ctx.stroke();
+    }
+
+    // Metallic chrome soleplate rim along bottom (y = 222..256)
+    const soleG = ctx.createLinearGradient(0, 220, W, 256);
+    soleG.addColorStop(0, bootAccentHex);
+    soleG.addColorStop(0.5, '#e2e8f0');
+    soleG.addColorStop(1, bootAccentHex);
+    ctx.fillStyle = soleG;
+    ctx.fillRect(0, 224, W, 32);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
+    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     return tex;
   }
 
@@ -2141,11 +2813,16 @@ export class StadiumRenderer {
     const bootAccentHex = p.bootC || '#00f5a0';
     const hairStyle = p.hair || 'short';
     const hasBeard = Boolean(p.beard);
+    const hasWristTape = !isGk && (p.style === 'flair_maestro' || p.style === 'low_gravity' || p.seed % 3 === 0);
 
     const jerseyTex = this._createProJerseyTexture(jerseyColor, accentColor, teamStyle.shortName, p.name, p.number);
-    const faceTex = this._createFaceTexture(skinHex, hairHex, hasBeard);
+    const faceTex = this._createFaceTexture(skinHex, hairHex, hasBeard, hairStyle);
+    const armTex = this._createArmTexture(jerseyColor, accentColor, skinHex, hasWristTape);
+    const legTex = this._createLegTexture(shortsColor, accentColor, skinHex, jerseyColor, p.number);
+    const bootTex = this._createBootTexture(bootAccentHex);
+    const hairTex = this._getHairTexture(hairHex);
 
-    const clothNormScale = new THREE.Vector2(0.40, 0.40);
+    const clothNormScale = new THREE.Vector2(0.42, 0.42);
     const matJersey = new THREE.MeshStandardMaterial({
       color: jerseyColor,
       normalMap: this.clothNormalMap,
@@ -2157,10 +2834,24 @@ export class StadiumRenderer {
       map: jerseyTex,
       normalMap: this.clothNormalMap,
       normalScale: clothNormScale,
-      roughness: 0.66,
+      roughness: 0.64,
       metalness: 0.02,
     });
-    const matTrim = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.52, metalness: 0.04 });
+    const matArmUV = new THREE.MeshStandardMaterial({
+      map: armTex,
+      normalMap: this.armNormalMap,
+      normalScale: new THREE.Vector2(0.38, 0.38),
+      roughness: 0.54,
+      metalness: 0.02,
+    });
+    const matLegUV = new THREE.MeshStandardMaterial({
+      map: legTex,
+      normalMap: this.legNormalMap,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughness: 0.60,
+      metalness: 0.02,
+    });
+    const matTrim = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.50, metalness: 0.04 });
     const matShorts = new THREE.MeshStandardMaterial({
       color: shortsColor,
       normalMap: this.clothNormalMap,
@@ -2175,16 +2866,27 @@ export class StadiumRenderer {
       roughness: 0.76,
       metalness: 0.0,
     });
-    const matSkin = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.50, metalness: 0.0 });
-    const matFace = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.48, metalness: 0.0 });
-    const matHair = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.66, metalness: 0.04 });
-    const matBoot = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.26, metalness: 0.22 });
-    const matBootAccent = new THREE.MeshStandardMaterial({ color: bootAccentHex, roughness: 0.24, metalness: 0.26 });
-    const matGlove = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42, metalness: 0.02 });
+    const matSkin = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.48, metalness: 0.0 });
+    const matFace = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.46, metalness: 0.0 });
+    const matHair = new THREE.MeshStandardMaterial({
+      map: hairTex,
+      normalMap: this.hairNormalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.58,
+      metalness: 0.06,
+    });
+    const matBootUV = new THREE.MeshStandardMaterial({
+      map: bootTex,
+      roughness: 0.26,
+      metalness: 0.24,
+    });
+    const matBootAccent = new THREE.MeshStandardMaterial({ color: bootAccentHex, roughness: 0.20, metalness: 0.38 });
+    const matGlove = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.40, metalness: 0.02 });
 
     const disposables = [
-      jerseyTex, faceTex, matJersey, matJerseyTorso, matTrim, matShorts,
-      matSocks, matSkin, matFace, matHair, matBoot, matBootAccent, matGlove,
+      jerseyTex, faceTex, armTex, legTex, bootTex,
+      matJersey, matJerseyTorso, matArmUV, matLegUV, matTrim, matShorts,
+      matSocks, matSkin, matFace, matHair, matBootUV, matBootAccent, matGlove,
     ];
 
     const modelWrap = new THREE.Group();
@@ -2199,6 +2901,9 @@ export class StadiumRenderer {
     const mapMaterial = (origMat) => {
       const mn = origMat?.name || '';
       if (mn.includes('Mat_JerseyTorso')) return matJerseyTorso;
+      if (mn.includes('Mat_ArmUV')) return matArmUV;
+      if (mn.includes('Mat_LegUV')) return matLegUV;
+      if (mn.includes('Mat_BootUV')) return matBootUV;
       if (mn.includes('Mat_Jersey')) return matJersey;
       if (mn.includes('Mat_Trim')) return matTrim;
       if (mn.includes('Mat_Shorts')) return matShorts;
@@ -2207,7 +2912,7 @@ export class StadiumRenderer {
       if (mn.includes('Mat_Skin')) return matSkin;
       if (mn.includes('Mat_Hair')) return matHair;
       if (mn.includes('Mat_BootAccent')) return matBootAccent;
-      if (mn.includes('Mat_Boot')) return matBoot;
+      if (mn.includes('Mat_Boot')) return matBootUV;
       if (mn.includes('Mat_Glove')) return matGlove;
       return origMat;
     };
@@ -2278,8 +2983,15 @@ export class StadiumRenderer {
 
     const nameplateEl = document.createElement('div');
     nameplateEl.className = 'player-nameplate';
-    nameplateEl.innerHTML = `<span class="np-num">${p.number}</span><span class="np-name"></span>`;
+    nameplateEl.innerHTML =
+      `<div class="np-row"><span class="np-num">${p.number}</span><span class="np-name"></span></div>` +
+      `<div class="np-power-wrap"><div class="np-power-track"><div class="np-power-fill"></div>` +
+      `<span class="np-tick" style="left:25%"></span><span class="np-tick" style="left:75%"></span><span class="np-tick" style="left:90%"></span>` +
+      `</div><span class="np-power-tag"></span></div>`;
     nameplateEl.querySelector('.np-name').textContent = p.name;
+    const powerWrapEl = nameplateEl.querySelector('.np-power-wrap');
+    const powerFillEl = nameplateEl.querySelector('.np-power-fill');
+    const powerTagEl = nameplateEl.querySelector('.np-power-tag');
     this.nameplateContainer.appendChild(nameplateEl);
 
     return {
@@ -2290,6 +3002,9 @@ export class StadiumRenderer {
       isBlenderRig,
       basePelvisY: joints.Pelvis ? joints.Pelvis.position.y : 0.96,
       nameplateEl,
+      powerWrapEl,
+      powerFillEl,
+      powerTagEl,
       interp: { x: p.x, z: p.z, facing: p.facing, turnBank: 0 },
     };
   }
@@ -2833,6 +3548,28 @@ export class StadiumRenderer {
             ? '#38f2ff'
             : snapshot.teams[p.team].primaryColor;
           entry.nameplateEl.classList.toggle('is-active', Boolean(isMyActive));
+          // Live FIFA / eFootball On-Pitch Power Bar directly on the active player!
+          const showLivePower =
+            isMyActive && snapshot.mode !== 'penalty' && myCtrl && myCtrl.chargeAction && (myCtrl.charge || 0) > 0.01;
+          if (entry.powerWrapEl) {
+            if (showLivePower) {
+              const pct = Math.min(100, Math.round((myCtrl.charge || 0) * 100));
+              entry.powerWrapEl.style.display = 'flex';
+              entry.powerFillEl.style.width = `${pct}%`;
+              entry.powerFillEl.style.background =
+                pct > 88
+                  ? 'linear-gradient(90deg, #facc15, #ff4d6d)'
+                  : pct > 72
+                  ? 'linear-gradient(90deg, #00f5a0, #facc15)'
+                  : myCtrl.chargeAction === 'through'
+                  ? 'linear-gradient(90deg, #38bdf8, #a855f7)'
+                  : 'linear-gradient(90deg, #00f5a0, #38bdf8)';
+              const tagMap = { pass: 'PASS', through: 'THRU', lob: 'LOB', shoot: 'SHOT' };
+              entry.powerTagEl.textContent = tagMap[myCtrl.chargeAction] || 'PWR';
+            } else {
+              entry.powerWrapEl.style.display = 'none';
+            }
+          }
         } else {
           entry.nameplateEl.style.display = 'none';
         }
@@ -2956,7 +3693,11 @@ export class StadiumRenderer {
     }
 
     this._updateCamera(snapshot, dt);
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   // ===========================================================================

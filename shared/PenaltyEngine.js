@@ -573,7 +573,7 @@ export class PenaltyEngine {
       spinX = 10.5 * power; // crisp dipping topspin
     }
 
-    const speed = isPanenka ? 12.6 : clamp((19.0 + power * 15.8) * st.shotPowerMult, 18.0, 39.0);
+    const speed = isPanenka ? 11.2 : clamp((19.0 + power * 15.8) * st.shotPowerMult, 18.0, 39.0);
 
     // Exact iterative aerodynamic ballistic solver (drag + gravity + 3D Magnus!) so Sweet-Spot hits Aim Reticle!
     const solved = solveBallisticShotToPlane(

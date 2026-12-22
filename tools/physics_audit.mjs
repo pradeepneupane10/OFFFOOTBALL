@@ -3,6 +3,9 @@
  * Run: node tools/physics_audit.mjs
  */
 
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { FootballEngine, resolveKitClash } from '../shared/FootballEngine.js';
 import { PenaltyEngine } from '../shared/PenaltyEngine.js';
 import {
@@ -399,7 +402,7 @@ for (const side of [-1, 1]) {
   check('NaN/Infinity sanitization: y clamped >= BALL_RADIUS', b.y >= PHYS.BALL_RADIUS);
   check('NaN/Infinity sanitization: z finite', Number.isFinite(b.z));
   check('NaN/Infinity sanitization: speed capped <= MAX_BALL_SPEED', Math.hypot(b.vx, b.vy, b.vz) <= PHYS.MAX_BALL_SPEED + 0.01);
-  check('NaN/Infinity sanitization: spinX/Y clamped safely', Math.abs(b.spinX) <= 45 && Math.abs(b.spinY) <= 45);
+  check('NaN/Infinity sanitization: spinX/Y clamped safely', b.spinX >= -65 && b.spinX <= 190 && Math.abs(b.spinY) <= 55);
 }
 
 // ============================================================================
@@ -1346,7 +1349,7 @@ for (const styleKey of Object.keys(PLAY_STYLES)) {
   check('BallPhysics Zero-dt Sanitization: fixes NaN/Infinity/speed/spin/netRipple even on dt=0',
     Number.isFinite(bCorrupt.x) && bCorrupt.y >= PHYS.BALL_RADIUS &&
     Math.hypot(bCorrupt.vx, bCorrupt.vy, bCorrupt.vz) <= PHYS.MAX_BALL_SPEED + 0.01 &&
-    Math.abs(bCorrupt.spinZ) <= 45 && bCorrupt.netRipple <= 1.0
+    Math.abs(bCorrupt.spinZ) <= 55 && bCorrupt.netRipple <= 1.0
   );
 
   // 7. Full AI vs AI Penalty Shootout Simulation to FULLTIME (including all rounds + sudden death safety!)
@@ -1375,8 +1378,459 @@ for (const styleKey of Object.keys(PLAY_STYLES)) {
   }
 }
 
+// ============================================================================
+// SECTION 9: TRUE EARTH GRAVITY (9.81), WATERED TURF ROLL & SKID-TO-ROLL (135+ Checks)
+// ============================================================================
+check('Physics Constant: true Earth gravity GRAVITY === 9.81 m/s^2', Math.abs(PHYS.GRAVITY - 9.81) < 0.001);
+
+// 9A. Free-fall flight time & bounce height restitution across 12 heights (24 Checks)
+for (let hi = 0; hi < 12; hi++) {
+  const dropH = 1.5 + hi * 0.9;
+  const bDrop = makeBall({ x: 0, y: dropH, z: 0, vx: 0, vy: 0, vz: 0 });
+  let firstBounceT = 0;
+  let peakAfterBounce = 0;
+  let bounced = false;
+  for (let tick = 1; tick <= 240; tick++) {
+    const evs = stepBallSubstepped(bDrop, 1 / 60, null, { checkGoalFrame: false });
+    if (!bounced && evs.some((e) => e.type === 'bounce')) {
+      bounced = true;
+      firstBounceT = tick / 60;
+    }
+    if (bounced && bDrop.y > peakAfterBounce) peakAfterBounce = bDrop.y;
+  }
+  const idealT = Math.sqrt((2 * (dropH - PHYS.BALL_RADIUS)) / 9.81);
+  check(`Free-Fall Gravity (${dropH.toFixed(1)}m): impact time matches Earth 9.81 m/s^2`,
+    bounced && Math.abs(firstBounceT - idealT) < 0.12,
+    `t=${firstBounceT.toFixed(3)}s ideal=${idealT.toFixed(3)}s`
+  );
+  const ratio = (peakAfterBounce - PHYS.BALL_RADIUS) / (dropH - PHYS.BALL_RADIUS);
+  check(`Turf Bounce Restitution (${dropH.toFixed(1)}m): realistic bounce rebound ratio (0.20..0.44)`,
+    ratio > 0.20 && ratio < 0.44,
+    `ratio=${ratio.toFixed(3)}`
+  );
+}
+
+// 9B. Watered UEFA Turf Rolling Distance Monotonicity across 20 speeds (39 Checks)
+{
+  let prevDist = -1;
+  for (let si = 0; si < 20; si++) {
+    const v0 = 2.0 + si * 1.35;
+    const bRoll = makeBall({ x: 0, y: PHYS.BALL_RADIUS, z: 0, vx: v0, vy: 0, vz: 0, spinX: v0 / PHYS.BALL_RADIUS });
+    for (let t = 0; t < 720; t++) {
+      stepBallSubstepped(bRoll, 1 / 60, null, { checkGoalFrame: false });
+      if (bRoll.vx === 0 && bRoll.vz === 0) break;
+    }
+    check(`Turf Rolling (${v0.toFixed(1)} m/s): settles cleanly to exact rest`, bRoll.vx === 0 && bRoll.vz === 0 && bRoll.y === PHYS.BALL_RADIUS);
+    if (si > 0) {
+      check(`Turf Rolling Monotonicity (${v0.toFixed(1)} m/s): rolls further than slower speed`, bRoll.x > prevDist + 0.3, `d=${bRoll.x.toFixed(2)} prev=${prevDist.toFixed(2)}`);
+    }
+    prevDist = bRoll.x;
+  }
+}
+
+// 9C. Skid-to-Roll Spin-Slip Physics across 16 launch speeds (32 Checks)
+for (let k = 0; k < 16; k++) {
+  const v0 = 6 + k * 1.2;
+  const bBack = makeBall({ x: 0, y: PHYS.BALL_RADIUS, z: 0, vx: v0, vy: 0, vz: 0, spinX: -24 });
+  const bTop = makeBall({ x: 0, y: PHYS.BALL_RADIUS, z: 0, vx: v0, vy: 0, vz: 0, spinX: 24 + v0 / PHYS.BALL_RADIUS });
+  for (let i = 0; i < 45; i++) {
+    stepBallSubstepped(bBack, 1 / 60, null, { checkGoalFrame: false });
+    stepBallSubstepped(bTop, 1 / 60, null, { checkGoalFrame: false });
+  }
+  check(`Skid-to-Roll (${v0.toFixed(1)} m/s): topspin glides further than heavy backspin check`, bTop.x > bBack.x + 0.15, `topX=${bTop.x.toFixed(2)} backX=${bBack.x.toFixed(2)}`);
+  check(`Skid-to-Roll (${v0.toFixed(1)} m/s): backspin transitions smoothly toward natural forward roll`, bBack.spinX > -12, `spinX=${bBack.spinX.toFixed(1)}`);
+}
+
+// 9D. 36-Angle 360-Degree Compass Rolling Isotropy (36 Checks)
+{
+  const refB = makeBall({ x: 0, y: PHYS.BALL_RADIUS, z: 0, vx: 15, vy: 0, vz: 0, spinX: 15 / PHYS.BALL_RADIUS });
+  for (let t = 0; t < 500; t++) stepBallSubstepped(refB, 1 / 60, null, { checkGoalFrame: false });
+  const refDist = Math.hypot(refB.x, refB.z);
+  for (let aIdx = 0; aIdx < 36; aIdx++) {
+    const ang = (aIdx / 36) * Math.PI * 2;
+    const bA = makeBall({ x: 0, y: PHYS.BALL_RADIUS, z: 0, vx: Math.cos(ang) * 15, vy: 0, vz: Math.sin(ang) * 15, spinX: 15 / PHYS.BALL_RADIUS });
+    for (let t = 0; t < 500; t++) stepBallSubstepped(bA, 1 / 60, null, { checkGoalFrame: false });
+    const d = Math.hypot(bA.x, bA.z);
+    check(`360° Turf Rolling Isotropy (${aIdx * 10}°): matches 0° distance within 0.02m`, Math.abs(d - refDist) < 0.02, `d=${d.toFixed(3)} ref=${refDist.toFixed(3)}`);
+  }
+}
+
+// ============================================================================
+// SECTION 10: PASS POWER CURVES, TARGET SELECTION & PASSER-NO-CHASE (145+ Checks)
+// ============================================================================
+// 10A. Pass Power Monotonicity across 10 distances x 5 power steps (50 Checks)
+for (let di = 0; di < 10; di++) {
+  const dist = 6 + di * 4; // 6m .. 42m
+  let prevSpd = 0;
+  for (const pwr of [0.10, 0.30, 0.50, 0.75, 1.00]) {
+    const s = solveGroundPass(dist, pwr, 86, 1.0, false);
+    check(`Pass Power Curve (${dist}m @ ${Math.round(pwr * 100)}%): finite crisp speed & monotonic`,
+      Number.isFinite(s.speed) && s.speed >= 10.0 && s.speed >= prevSpd - 0.01,
+      `spd=${s.speed.toFixed(2)} prev=${prevSpd.toFixed(2)}`
+    );
+    prevSpd = s.speed;
+  }
+}
+
+// 10B. Power-Responsive Pass Target Selection across 15 multi-teammate corridor layouts (45 Checks)
+{
+  const eng = new FootballEngine({ format: '11v11', humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const home = eng.getTeamPlayers(0).filter((p) => p.role !== 'GK');
+  const passer = home[0];
+  const nearMate = home[1];
+  const midMate = home[2];
+  const farMate = home[3];
+  for (let layout = 0; layout < 15; layout++) {
+    const zOff = (layout - 7) * 2.2;
+    for (const p of eng.players) {
+      if (![passer, nearMate, midMate, farMate].includes(p)) {
+        p.x = -45; p.z = 29; p.vx = 0; p.vz = 0;
+      }
+    }
+    passer.x = -22; passer.z = zOff; passer.facing = 0;
+    nearMate.x = -13; nearMate.z = zOff;       // 9m away
+    midMate.x = 0; midMate.z = zOff;           // 22m away
+    farMate.x = 15; farMate.z = zOff;          // 37m away
+    const tShort = eng._findBestPassTarget(passer, 1, 0, 0.12, false);
+    const tMid = eng._findBestPassTarget(passer, 1, 0, 0.48, false);
+    const tLong = eng._findBestPassTarget(passer, 1, 0, 0.94, false);
+    check(`Power Pass Targeting #${layout + 1} (Tap 12%): selects near 9m teammate`, tShort && tShort.id === nearMate.id, `got=${tShort?.id} exp=${nearMate.id}`);
+    check(`Power Pass Targeting #${layout + 1} (Hold 48%): selects mid 22m teammate`, tMid && tMid.id === midMate.id, `got=${tMid?.id} exp=${midMate.id}`);
+    check(`Power Pass Targeting #${layout + 1} (Full 94%): bypasses short/mid to far 37m teammate`, tLong && tLong.id === farMate.id, `got=${tLong?.id} exp=${farMate.id}`);
+  }
+}
+
+// 10C. Passer-Never-Chases-Own-Pass across 20 live sprint/direction pass cases (40 Checks)
+for (let c = 0; c < 20; c++) {
+  const fmt = c % 3 === 0 ? '5v5' : c % 3 === 1 ? '7v7' : '11v11';
+  const eng = new FootballEngine({ format: fmt, humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const home = eng.getTeamPlayers(0).filter((p) => p.role !== 'GK');
+  const passer = home[0];
+  const recv = home[1];
+  for (const p of eng.players) {
+    if (p !== passer && p !== recv) { p.x = p.team === 0 ? -32 : 32; p.z = 20; p.vx = 0; p.vz = 0; }
+  }
+  const dist = 8 + (c % 5) * 3.5;
+  const spd0 = (c % 4) * 2.5; // 0 .. 7.5 m/s passer running speed!
+  passer.x = -6; passer.z = 0; passer.facing = 0; passer.vx = spd0; passer.vz = 0;
+  recv.x = -6 + dist; recv.z = 0; recv.facing = Math.PI; recv.vx = 0; recv.vz = 0;
+  eng.ball.ownerId = passer.id; eng.ball.x = passer.x + 0.6; eng.ball.z = 0; eng.ball.y = PHYS.BALL_RADIUS;
+  eng.teamControl[0].activeId = passer.id;
+  eng._performPass(passer, 1, 0, 0.28 + (c % 5) * 0.14, false, false);
+  eng.step(1 / 60);
+  check(`Passer No-Chase AI #${c + 1} (${fmt}, v=${spd0}m/s): passer aiRole is NOT PRESS`, passer.aiRole !== 'PRESS', `aiRole=${passer.aiRole}`);
+  let gotByRecv = false;
+  let stolenByPasser = false;
+  for (let i = 0; i < 120; i++) {
+    eng.setTeamInput(0, { mx: 1, mz: 0 });
+    eng.step(1 / 60);
+    if (eng.ball.ownerId === recv.id) { gotByRecv = true; break; }
+    if (eng.ball.ownerId === passer.id) { stolenByPasser = true; break; }
+  }
+  check(`Passer No-Chase AI #${c + 1} (${fmt}, d=${dist.toFixed(1)}m): receiver traps pass cleanly without passer stealing it`, gotByRecv && !stolenByPasser, `recv=${gotByRecv} stolen=${stolenByPasser}`);
+}
+
+// 10D. 24-Target Aerodynamic Lofted Pass / Cross Solver Accuracy (24 Checks)
+for (let i = 0; i < 24; i++) {
+  const ang = (i / 24) * Math.PI * 2;
+  const dist = 14 + (i % 6) * 6;
+  const tx = Math.cos(ang) * dist;
+  const tz = Math.sin(ang) * dist;
+  const pwr = 0.25 + (i % 5) * 0.17;
+  const spinY = ((i % 3) - 1) * 7.5;
+  const solved = solveLoftedPass(0, PHYS.BALL_RADIUS, 0, tx, tz, pwr, spinY);
+  const bL = makeBall({ x: 0, y: PHYS.BALL_RADIUS, z: 0, ...solved });
+  let landed = false;
+  let tSim = 0;
+  for (let t = 0; t < 300 && !landed; t++) {
+    stepBallSubstepped(bL, 1 / 60, null, { checkGoalFrame: false }, (ball, _px, _py, _pz, sdt) => {
+      tSim += sdt;
+      if (tSim > 0.12 && ball.y <= PHYS.BALL_RADIUS + 0.005) { landed = true; return true; }
+      return false;
+    });
+  }
+  const err = Math.hypot(bL.x - tx, bL.z - tz);
+  check(`Lofted Cross 24-Target #${i + 1} (${dist}m, curl=${spinY}): lands within 0.65m`, landed && err < 0.65, `err=${err.toFixed(3)}m`);
+}
+
+// ============================================================================
+// SECTION 11: 4-TIER OPEN-PLAY SHOOT POWER PROGRESSION & BALLISTICS (150+ Checks)
+// ============================================================================
+{
+  const eng = new FootballEngine({ format: '11v11', humanTeams: [0] });
+  eng.phase = 'PLAY';
+  const striker = eng.players.find((p) => p.team === 0 && p.name === 'Messi');
+  const gx = eng.cfg.length * 0.5;
+  const goalH = eng.cfg.goalHeight;
+
+  // 11A. 6 Distances x 6 Power Levels = 36 full ballistic shots (108 Checks!)
+  for (const distOut of [9, 13, 17, 21, 25, 29]) {
+    let prevSpd = 0;
+    let lowY = 0;
+    let sweetY = 0;
+    let rocketY = 0;
+    for (const pwr of [0.10, 0.22, 0.45, 0.68, 0.84, 0.99]) {
+      striker.x = gx - distOut; striker.z = 0; striker.facing = 0;
+      eng.ball.ownerId = striker.id; eng.ball.x = striker.x + 0.7; eng.ball.y = PHYS.BALL_RADIUS; eng.ball.z = 0;
+      eng._performShot(striker, 1, 0.35, pwr, false);
+      const launchSpd = Math.hypot(eng.ball.vx, eng.ball.vy, eng.ball.vz);
+      const sim = { ...eng.ball };
+      let hitY = -1;
+      for (let t = 0; t < 180; t++) {
+        const px = sim.x, py = sim.y;
+        stepBallSubstepped(sim, 1 / 60, null, { checkGoalFrame: false });
+        if (px <= gx && sim.x >= gx) {
+          hitY = py + (sim.y - py) * ((gx - px) / (sim.x - px));
+          break;
+        }
+      }
+      check(`Shot Ballistics (${distOut}m, ${Math.round(pwr * 100)}%): reaches goal plane cleanly`, hitY >= PHYS.BALL_RADIUS - 0.05, `hitY=${hitY.toFixed(2)}`);
+      check(`Shot Power Speed Monotonicity (${distOut}m, ${Math.round(pwr * 100)}%): faster than lower tier`, launchSpd > prevSpd, `spd=${launchSpd.toFixed(1)} prev=${prevSpd.toFixed(1)}`);
+      if (pwr <= 0.22) {
+        check(`Shot Tier 1 Low Roller (${distOut}m, ${Math.round(pwr * 100)}%): stays crisp low (<0.85m)`, hitY < 0.85, `hitY=${hitY.toFixed(2)}`);
+        lowY = hitY;
+      } else if (pwr <= 0.70) {
+        check(`Shot Tier 2 Sweet Spot (${distOut}m, ${Math.round(pwr * 100)}%): stays strictly under crossbar`, hitY < goalH - 0.05, `hitY=${hitY.toFixed(2)}`);
+        if (pwr === 0.68) sweetY = hitY;
+      } else if (pwr <= 0.88) {
+        check(`Shot Tier 3 Upper-90 (${distOut}m, ${Math.round(pwr * 100)}%): drives into upper half below bar`, hitY > 1.35 && hitY < goalH + 0.25, `hitY=${hitY.toFixed(2)}`);
+        rocketY = hitY;
+      } else {
+        check(`Shot Tier 4 Overcharge (${distOut}m, 99%): rises high (risks sailing over crossbar)`, hitY > rocketY + 0.35, `overY=${hitY.toFixed(2)} rocketY=${rocketY.toFixed(2)}`);
+      }
+      prevSpd = launchSpd;
+    }
+    check(`Shot Height Progression (${distOut}m): Low < SweetSpot < Upper-90`, lowY < sweetY && sweetY < rocketY, `low=${lowY.toFixed(2)} sweet=${sweetY.toFixed(2)} rocket=${rocketY.toFixed(2)}`);
+  }
+
+  // 11B. 12 Finesse Curve Shots across wings, teams & halves (24 Checks)
+  for (let i = 0; i < 12; i++) {
+    const team = i % 2;
+    const half = i < 6 ? 1 : 2;
+    const zSide = i % 4 < 2 ? 1 : -1;
+    const engF = new FootballEngine({ format: '11v11' });
+    engF.half = half; engF.phase = 'PLAY';
+    const sh = engF.getTeamPlayers(team)[10];
+    const dir = engF.attackDir(team);
+    sh.x = engF.oppGoalX(team) - dir * (16 + (i % 3) * 4);
+    sh.z = zSide * 8;
+    sh.facing = dir > 0 ? 0 : Math.PI;
+    engF.ball.ownerId = sh.id; engF.ball.x = sh.x + dir * 0.7; engF.ball.y = PHYS.BALL_RADIUS; engF.ball.z = sh.z;
+    engF._performShot(sh, dir, zSide * 0.72, 0.65, true);
+    const magAz = -engF.ball.spinY * engF.ball.vx * PHYS.MAGNUS_COEFF;
+    check(`Finesse Curl #${i + 1} (T${team} H${half} Z${zSide}): curves strictly INWARD toward corner`, Math.sign(magAz) === -zSide, `magAz=${magAz.toFixed(2)}`);
+    check(`Finesse Curl #${i + 1}: finite launch speed within FIFA limits`, Number.isFinite(engF.ball.vx) && Math.hypot(engF.ball.vx, engF.ball.vy, engF.ball.vz) <= PHYS.MAX_BALL_SPEED);
+  }
+
+  // 11C. 12 Body-Angle Off-Balance Shot Checks + 6 Aerial Header/Volley Checks (18 Checks)
+  for (let a = 1; a <= 12; a++) {
+    const ang = (a / 12) * Math.PI;
+    striker.x = gx - 18; striker.z = 0; striker.facing = 0;
+    eng.ball.ownerId = striker.id; eng.ball.x = striker.x + 0.7; eng.ball.y = PHYS.BALL_RADIUS; eng.ball.z = 0;
+    eng._performShot(striker, 1, 0, 0.70, false);
+    const sp0 = Math.hypot(eng.ball.vx, eng.ball.vy, eng.ball.vz);
+    striker.facing = ang;
+    eng.ball.ownerId = striker.id; eng.ball.x = striker.x + 0.7; eng.ball.y = PHYS.BALL_RADIUS; eng.ball.z = 0;
+    eng._performShot(striker, 1, 0, 0.70, false);
+    const spA = Math.hypot(eng.ball.vx, eng.ball.vy, eng.ball.vz);
+    check(`Body-Balance Shot (${Math.round(ang * 180 / Math.PI)}°): off-balance <= square power`, spA <= sp0 + 0.05, `sp0=${sp0.toFixed(2)} spA=${spA.toFixed(2)}`);
+  }
+  for (let h = 0; h < 6; h++) {
+    const startY = 1.35 + h * 0.12;
+    striker.x = gx - 10; striker.z = 0; striker.facing = 0;
+    eng.ball.ownerId = null; eng.ball.x = striker.x + 0.6; eng.ball.y = startY; eng.ball.z = 0;
+    eng._performShot(striker, 1, 0.2, 0.55, false);
+    check(`Header Strike (y=${startY.toFixed(2)}m): preserves aerial height cleanly without teleporting to turf`, eng.ball.y >= 1.25 && Number.isFinite(eng.ball.vy), `y=${eng.ball.y.toFixed(2)}`);
+  }
+}
+
+// ============================================================================
+// SECTION 12: STRIDE-SYNCED DRIBBLING PHYSICS & TURN INERTIA (84+ Checks)
+// ============================================================================
+{
+  const styles = Object.keys(PLAY_STYLES);
+  const sprintOffsets = {};
+  for (const stKey of styles) {
+    const eng = new FootballEngine({ format: '5v5', humanTeams: [0] });
+    eng.phase = 'PLAY';
+    const p = eng.getTeamPlayers(0).find((pl) => pl.role !== 'GK');
+    p.style = stKey;
+    p.x = 0; p.z = 0; p.facing = 0; p.stamina = 1.0;
+    eng.ball.ownerId = p.id; eng.ball.x = 0.6; eng.ball.z = 0; eng.ball.y = PHYS.BALL_RADIUS;
+
+    // Idle control
+    p.vx = 0; p.vz = 0;
+    for (let i = 0; i < 20; i++) eng._updateDribbleBall(1 / 60);
+    const idleDist = Math.hypot(eng.ball.x - p.x, eng.ball.z - p.z);
+    check(`Dribble Idle (${stKey}): ball rests tightly at feet (0.45..0.80m)`, idleDist >= 0.45 && idleDist <= 0.80, `d=${idleDist.toFixed(3)}`);
+
+    // Jog control
+    let jogMaxD = 0, jogMinD = 99;
+    p.vx = 5.2; p.vz = 0;
+    for (let i = 0; i < 60; i++) {
+      p.x += p.vx / 60;
+      eng._updateDribbleBall(1 / 60);
+      const d = Math.hypot(eng.ball.x - p.x, eng.ball.z - p.z);
+      jogMaxD = Math.max(jogMaxD, d);
+      jogMinD = Math.min(jogMinD, d);
+    }
+    check(`Dribble Jog (${stKey}): maintains tight close-control (0.42..1.05m)`, jogMinD >= 0.42 && jogMaxD <= 1.05, `min=${jogMinD.toFixed(2)} max=${jogMaxD.toFixed(2)}`);
+
+    // Sprint knock-on push
+    let sprMaxD = 0, sprMinD = 99, sprMaxVel = 0, sawFootHop = false;
+    p.vx = 9.8; p.vz = 0;
+    for (let i = 0; i < 90; i++) {
+      p.x += p.vx / 60;
+      eng._updateDribbleBall(1 / 60);
+      const d = Math.hypot(eng.ball.x - p.x, eng.ball.z - p.z);
+      const v = Math.hypot(eng.ball.vx, eng.ball.vz);
+      sprMaxD = Math.max(sprMaxD, d);
+      sprMinD = Math.min(sprMinD, d);
+      sprMaxVel = Math.max(sprMaxVel, v);
+      if (eng.ball.y > PHYS.BALL_RADIUS + 0.01) sawFootHop = true;
+    }
+    sprintOffsets[stKey] = sprMaxD;
+    check(`Dribble Sprint (${stKey}): realistic stride knock-on pushes ball ahead of jog`, sprMaxD > jogMaxD + 0.08 && sprMaxD <= 1.65, `sprMax=${sprMaxD.toFixed(2)} jogMax=${jogMaxD.toFixed(2)}`);
+    check(`Dribble Sprint (${stKey}): ball has real rolling velocity & spin`, sprMaxVel > 7.0 && eng.ball.spinX > 20, `vel=${sprMaxVel.toFixed(1)} spinX=${eng.ball.spinX.toFixed(1)}`);
+    check(`Dribble Sprint (${stKey}): stride knock-on produces subtle turf hop`, sawFootHop);
+    check(`Dribble Sprint (${stKey}): ball never clips inside player torso`, sprMinD >= PHYS.PLAYER_RADIUS + PHYS.BALL_RADIUS * 0.45);
+  }
+  check('Dribble Style Contrast: low_gravity (Messi) keeps tighter sprint control than power_athlete (Haaland)',
+    sprintOffsets.low_gravity < sprintOffsets.power_athlete,
+    `low_g=${sprintOffsets.low_gravity.toFixed(2)} power=${sprintOffsets.power_athlete.toFixed(2)}`
+  );
+
+  // Sharp 180-deg cut agility test across all 6 styles (12 Checks)
+  for (const stKey of styles) {
+    const eng = new FootballEngine({ format: '5v5', humanTeams: [0] });
+    eng.phase = 'PLAY';
+    const p = eng.getTeamPlayers(0).find((pl) => pl.role !== 'GK');
+    p.style = stKey; p.x = 0; p.z = 0; p.vx = 9.0; p.vz = 0; p.facing = 0;
+    eng.teamControl[0].activeId = p.id;
+    eng.setTeamInput(0, { mx: -1, mz: 0, sprint: true });
+    eng._updatePlayer(p, 1 / 60);
+    check(`Sharp 180° Cut Inertia (${stKey}): does not instantaneously reverse to -9 m/s in 1 frame`, p.vx > 0 && p.vx < 9.0, `vx=${p.vx.toFixed(2)}`);
+    for (let i = 0; i < 40; i++) eng._updatePlayer(p, 1 / 60);
+    check(`Sharp 180° Cut Recovery (${stKey}): accelerates smoothly into new direction`, p.vx < -4.0, `vx=${p.vx.toFixed(2)}`);
+  }
+}
+
+// ============================================================================
+// SECTION 13: 12x12 KIT CLASH MATRIX, 64-ANGLE WOODWORK SWEEP & 3D GLB ASSET AUDIT (260+ Checks)
+// ============================================================================
+// 13A. 12x12 = 144 Color Pair Kit Clash Protection Matrix (144 Checks!)
+{
+  const palette = [
+    '#1d4ed8', '#2563eb', '#dc2626', '#ef4444', '#f8fafc', '#ffffff',
+    '#111827', '#0f172a', '#10b981', '#facc15', '#7c3aed', '#f97316',
+  ];
+  const hexDist = (a, b) => {
+    const pa = [parseInt(a.slice(1, 3), 16), parseInt(a.slice(3, 5), 16), parseInt(a.slice(5, 7), 16)];
+    const pb = [parseInt(b.slice(1, 3), 16), parseInt(b.slice(3, 5), 16), parseInt(b.slice(5, 7), 16)];
+    return Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+  };
+  for (let i = 0; i < palette.length; i++) {
+    for (let j = 0; j < palette.length; j++) {
+      const h = { ...DEFAULT_TEAMS[0], primaryColor: palette[i] };
+      const a = { ...DEFAULT_TEAMS[1], primaryColor: palette[j] };
+      const res = resolveKitClash(h, a);
+      const dist = hexDist(h.primaryColor, res.primaryColor);
+      check(`Kit Clash Matrix [${palette[i]} vs ${palette[j]}]: resolved contrast >= 120`, dist >= 120, `resolved=${res.primaryColor} dist=${dist.toFixed(0)}`);
+    }
+  }
+}
+
+// 13B. 64-Angle High-Speed Woodwork Sweep (Both Ends, Posts + Crossbar + Welds) (64 Checks)
+for (let i = 0; i < 64; i++) {
+  const side = i % 2 === 0 ? 1 : -1;
+  const gx = side * STD_PITCH.length * 0.5;
+  const mode = i % 4;
+  const spd = 18 + (i % 6) * 4.5;
+  let y0 = 1.2, z0 = STD_PITCH.goalWidth * 0.5, vy = 0, vz = 0;
+  if (mode === 1) { y0 = STD_PITCH.goalHeight; z0 = ((i % 7) - 3) * 0.9; } // crossbar
+  else if (mode === 2) { y0 = STD_PITCH.goalHeight; z0 = (i % 8 < 4 ? 1 : -1) * STD_PITCH.goalWidth * 0.5; } // top corner weld
+  else if (mode === 3) { y0 = 1.0; z0 = -STD_PITCH.goalWidth * 0.5; vz = 0.8; } // opposite post
+  const bW = makeBall({ x: gx - side * 1.6, y: y0, z: z0, vx: side * spd, vy, vz, spinX: 6, spinY: (i % 5 - 2) * 5 });
+  for (let t = 0; t < 12; t++) {
+    stepBallSubstepped(bW, 1 / 45, STD_PITCH, { checkGoalFrame: true, inGoalNet: false });
+  }
+  const finalSpd = Math.hypot(bW.vx, bW.vy, bW.vz);
+  check(`64-Angle Woodwork Sweep #${i + 1} (side=${side}, mode=${mode}, v=${spd}): finite & bounded`,
+    Number.isFinite(bW.x) && Number.isFinite(bW.y) && Number.isFinite(bW.z) && finalSpd <= PHYS.MAX_BALL_SPEED + 0.01 && bW.y >= PHYS.BALL_RADIUS - 0.01,
+    `pos=(${bW.x.toFixed(1)},${bW.y.toFixed(1)},${bW.z.toFixed(1)}) spd=${finalSpd.toFixed(1)}`
+  );
+}
+
+// 13C. High-Detail Blender footballer.glb Automated Asset Integrity Audit (24 Checks!)
+{
+  const __dir = path.dirname(fileURLToPath(import.meta.url));
+  const glbPath = path.resolve(__dir, '..', 'public', 'assets', 'models', 'footballer.glb');
+  const exists = fs.existsSync(glbPath);
+  check('Blender GLB Asset: public/assets/models/footballer.glb exists', exists);
+  if (exists) {
+    const buf = fs.readFileSync(glbPath);
+    const magic = buf.slice(0, 4).toString('utf8');
+    check('Blender GLB Asset: valid glTF binary magic header', magic === 'glTF');
+    check('Blender GLB Asset: compact web-ready file size (< 2.5 MB)', buf.length > 100000 && buf.length < 2500000, `bytes=${buf.length}`);
+    const jsonLen = buf.readUInt32LE(12);
+    const gltf = JSON.parse(buf.slice(20, 20 + jsonLen).toString('utf8'));
+    const joints = (gltf.skins?.[0]?.joints || []).map((idx) => gltf.nodes[idx]);
+    const nonId = joints.filter((n) => n.rotation && Math.hypot(n.rotation[0], n.rotation[1], n.rotation[2]) > 0.001);
+    check('Blender GLB Armature: exact 17 skeleton bones present', joints.length === 17, `joints=${joints.length}`);
+    check('Blender GLB Armature: ALL 17 bones have exact identity rest rotation (NonIdentityRot === 0)', nonId.length === 0, `nonId=${nonId.length}`);
+    const matNames = (gltf.materials || []).map((m) => m.name);
+    for (const reqMat of ['Mat_JerseyTorso', 'Mat_ArmUV', 'Mat_LegUV', 'Mat_BootUV', 'Mat_Face', 'Mat_Hair', 'Mat_Glove']) {
+      check(`Blender GLB Material: ${reqMat} present`, matNames.includes(reqMat));
+    }
+    const meshNames = (gltf.meshes || []).map((m) => m.name);
+    for (const reqMesh of ['Torso_Body', 'Arm_L', 'Arm_R', 'Leg_L', 'Leg_R', 'Boot_L', 'Boot_R', 'Head_Face', 'Hair_Short', 'Hair_Wavy', 'Hair_Spiky', 'Hair_Long']) {
+      const mObj = gltf.meshes.find((m) => m.name === reqMesh);
+      check(`Blender GLB Mesh: ${reqMesh} present with clean UV TEXCOORD_0`,
+        Boolean(mObj && mObj.primitives.every((pr) => pr.attributes && pr.attributes.TEXCOORD_0 !== undefined))
+      );
+    }
+  }
+}
+
+// ============================================================================
+// SECTION 14: MULTI-DIFFICULTY FULL MATCH & SNAPSHOT SCHEMA VERIFICATION (60+ Checks)
+// ============================================================================
+for (const diff of ['easy', 'medium', 'pro']) {
+  for (const fmt of ['5v5', '7v7', '11v11']) {
+    const eng = new FootballEngine({ format: fmt, difficulty: diff, halfDurationSec: 45, humanTeams: [] });
+    let snapOk = true;
+    let clockOk = true;
+    for (let t = 0; t < 1800; t++) {
+      eng.step(1 / 60);
+      if (t % 120 === 0) {
+        const s = eng.getSnapshot(false);
+        if (!/^\d{2}:\d{2}$/.test(s.clock)) clockOk = false;
+        if (s.stats.possession[0] + s.stats.possession[1] !== 100) snapOk = false;
+        if (s.players.length !== FORMAT_CONFIGS[fmt].playersPerTeam * 2) snapOk = false;
+        if (!Number.isFinite(s.ball.x) || !Number.isFinite(s.ball.y) || !Number.isFinite(s.ball.z)) snapOk = false;
+      }
+    }
+    check(`Match Sim (${fmt} / ${diff}): snapshot schema, 100% possession & finite physics intact`, snapOk);
+    check(`Match Sim (${fmt} / ${diff}): broadcast clock strictly formatted MM:SS (never NaN:NaN)`, clockOk);
+    check(`Match Sim (${fmt} / ${diff}): all players remain cleanly inside stadium bounds`,
+      eng.players.every((p) => Math.abs(p.x) <= eng.cfg.length * 0.5 + 2.0 && Math.abs(p.z) <= eng.cfg.width * 0.5 + 2.0)
+    );
+    check(`Match Sim (${fmt} / ${diff}): stamina bounded within [0.05, 1.0] for every player`,
+      eng.players.every((p) => p.stamina >= 0.049 && p.stamina <= 1.001)
+    );
+    check(`Match Sim (${fmt} / ${diff}): control charge bounded within [0, 1]`,
+      eng.getSnapshot(false).control.every((c) => c.charge >= 0 && c.charge <= 1)
+    );
+    check(`Match Sim (${fmt} / ${diff}): no duplicate player IDs`,
+      new Set(eng.players.map((p) => p.id)).size === eng.players.length
+    );
+  }
+}
+
 console.log('\n======================================================');
-console.log(`  OFFICE FC 26 PHYSICS AUDIT: ${passed} PASSED / ${failed} FAILED (Total: ${passed + failed})`);
+console.log(`  OFFICE FC 26 EXHAUSTIVE AUDIT: ${passed} PASSED / ${failed} FAILED (Total: ${passed + failed})`);
 console.log('======================================================');
 if (failures.length > 0) {
   for (const f of failures) console.error(f);

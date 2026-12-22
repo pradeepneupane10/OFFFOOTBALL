@@ -1,20 +1,23 @@
-// Shared Substepped 3D Football Physics & Ballistic Solver Engine
-// Used identically by FootballEngine, PenaltyEngine, and Goalkeeper/Receiver prediction!
+// Shared Substepped 3D FIFA Size-5 Football Physics & Ballistic Solver Engine
+// Calibrated to real Earth gravity (9.81 m/s^2), watered Premier League stadium turf rolling
+// resistance, true skid-to-roll spin coupling, quadratic aerodynamic drag, and 3D Magnus lift/curve!
+// Used identically by FootballEngine, PenaltyEngine, and Goalkeeper/Receiver prediction.
 
 export const PHYS = {
-  GRAVITY: 16.5,              // m/s^2 (crisp broadcast arcs with authentic 45m cross-field switch range!)
+  GRAVITY: 9.81,              // True Earth gravity (m/s^2) -> authentic TV football hangtime & drop!
   BALL_RADIUS: 0.24,          // meters (visual & collision radius)
   POST_RADIUS: 0.13,          // goalpost/crossbar tube radius
   PLAYER_RADIUS: 0.54,        // player body collision cylinder radius
-  QUAD_DRAG: 0.0068,          // realistic quadratic aerodynamic drag matched to broadcast gravity
-  LIN_AIR_DRAG: 0.045,        // mild laminar air drag at low speed
-  MAGNUS_COEFF: 0.022,        // 3D Magnus lift/curve coefficient (scaled for realistic rad/s spins)
-  GRASS_ROLL_DECEL: 2.35,     // Coulomb rolling deceleration on dry football turf (m/s^2)
-  GRASS_VISCOUS: 0.18,        // subtle turf-blade velocity-proportional resistance
-  BOUNCE_RESTITUTION: 0.56,   // vertical coefficient of restitution on grass
-  BOUNCE_DEAD_VY: 0.65,       // smooth settle threshold into pure rolling
-  POST_RESTITUTION: 0.74,     // elastic metallic rebound off posts/crossbar
-  NET_RESTITUTION: 0.08,      // authentic soft stadium net catch (settles cleanly inside goal!)
+  QUAD_DRAG: 0.0115,          // Real FIFA Size-5 quadratic aerodynamic drag (0.5*rho*Cd*A/m)
+  LIN_AIR_DRAG: 0.035,        // mild laminar air drag at low speed
+  MAGNUS_COEFF: 0.021,        // 3D Magnus lift/curve coefficient (sidespin curl + topspin dip + backspin float)
+  GRASS_ROLL_DECEL: 1.34,     // Watered UEFA Quality Pro cut turf rolling friction (mu ~ 0.136 * g)
+  GRASS_VISCOUS: 0.095,       // smooth turf-blade velocity drag for natural pro glide & settle
+  GRASS_AIR_DRAG: 0.0092,     // aerodynamic drag while skimming/rolling across grass
+  BOUNCE_RESTITUTION: 0.60,   // authentic vertical COR on lush watered grass
+  BOUNCE_DEAD_VY: 0.55,       // smooth settle threshold into pure rolling
+  POST_RESTITUTION: 0.74,     // elastic metallic rebound off aluminum posts/crossbar
+  NET_RESTITUTION: 0.07,      // authentic loose stadium net pocket catch
   MAX_BALL_SPEED: 44.0,       // physical speed cap (~158 km/h thunderbolt)
   MAX_SUBSTEP_DT: 0.0045,     // <= 4.5ms substep guarantees ZERO tunneling at max speed!
 };
@@ -65,9 +68,9 @@ export function sanitizeBallState(b) {
   b.vx = safeNum(b.vx, 0);
   b.vy = safeNum(b.vy, 0);
   b.vz = safeNum(b.vz, 0);
-  b.spinX = clamp(safeNum(b.spinX, 0), -45, 45);
-  b.spinY = clamp(safeNum(b.spinY, 0), -45, 45);
-  b.spinZ = clamp(safeNum(b.spinZ, 0), -45, 45);
+  b.spinX = clamp(safeNum(b.spinX, 0), -65, 190); // Supports true no-slip rolling up to MAX_BALL_SPEED / R (~183 rad/s)!
+  b.spinY = clamp(safeNum(b.spinY, 0), -55, 55);
+  b.spinZ = clamp(safeNum(b.spinZ, 0), -55, 55);
   if (b.netRipple !== undefined) {
     b.netRipple = clamp(safeNum(b.netRipple, 0), 0, 1);
   }
@@ -82,18 +85,18 @@ export function sanitizeBallState(b) {
 }
 
 /**
- * Advance free ball by a single small substep (dt <= 0.005s) with:
+ * Advance free ball by a single small substep (dt <= 0.0045s) with:
  * - True 3D isotropic quadratic aerodynamic drag
  * - Energy-preserving 3D Magnus force (sidespin curve + topspin dip + backspin float)
- * - Spin-coupled grass bounce (topspin accelerates forward, backspin bites/checks up!)
- * - Realistic grass rolling resistance & no-slip roll alignment
+ * - True skid-to-roll turf physics (backspin skids & checks up, topspin skips forward, then pure no-slip roll!)
+ * - Spin-coupled grass bounce with realistic watered-turf restitution
  * - True 3D cylindrical goalpost, crossbar, corner-weld, and exterior/interior net collisions
  */
 export function stepBallSubstep(b, dt, pitch, options = {}) {
   const {
     checkGoalFrame = true,
     inGoalNet = false,
-    singleGoalPosX = false, // true for Penalty mode (only +X goal active)
+    singleGoalPosX = false,
   } = options;
 
   const events = [];
@@ -104,11 +107,10 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
   const speed3 = hypot3(b.vx, b.vy, b.vz);
   const onGround = b.y <= R + 0.003 && Math.abs(b.vy) <= 0.05;
 
-  // === 1. AERODYNAMICS (Airborne OR fast skidding) ===
+  // === 1. AERODYNAMICS (Airborne flight under real 9.81 m/s^2 gravity!) ===
   if (!onGround) {
-    // Isotropic 3D quadratic + mild linear air drag
     if (speed3 > 0.001) {
-      const dragDecel = (PHYS.QUAD_DRAG * speed3 + PHYS.LIN_AIR_DRAG);
+      const dragDecel = PHYS.QUAD_DRAG * speed3 + PHYS.LIN_AIR_DRAG;
       const dragScale = Math.max(0, 1 - dragDecel * dt);
       b.vx *= dragScale;
       b.vy *= dragScale;
@@ -116,24 +118,21 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
     }
 
     // Energy-preserving 3D Magnus force: a_m = MAGNUS_COEFF * (omega x v)
-    // Convention:
     // - spinY: vertical-axis sidespin (+spinY curves left of motion vector when looking down!)
-    // - spinX: pitch-axis roll relative to horizontal travel (+spinX = topspin DIP, -spinX = backspin FLOAT)
+    // - spinX: pitch-axis roll (+spinX = topspin DIP, -spinX = backspin FLOAT)
     const hSpeed = hypot2(b.vx, b.vz);
     if (hSpeed > 0.35 && (Math.abs(b.spinY) > 0.05 || Math.abs(b.spinX) > 0.05)) {
       const preSpeedSq = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz;
 
-      // Lateral Magnus from spinY (works identically in BOTH +X and -X attack directions!)
       const magAx = b.spinY * b.vz * PHYS.MAGNUS_COEFF;
       const magAz = -b.spinY * b.vx * PHYS.MAGNUS_COEFF;
-      // Vertical Magnus from spinX (+topspin dips down, -backspin floats up!)
-      const magAy = -b.spinX * hSpeed * (PHYS.MAGNUS_COEFF * 0.72);
+      const magAy = -b.spinX * hSpeed * (PHYS.MAGNUS_COEFF * 0.78);
 
       b.vx += magAx * dt;
       b.vy += magAy * dt;
       b.vz += magAz * dt;
 
-      // Strictly preserve kinetic energy during perpendicular Magnus deflection!
+      // Preserve kinetic energy strictly during perpendicular Magnus deflection
       const postSpeedSq = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz;
       if (postSpeedSq > preSpeedSq && postSpeedSq > 0.0001) {
         const energyFix = Math.sqrt(preSpeedSq / postSpeedSq);
@@ -143,30 +142,35 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
       }
     }
 
-    // Gravity
     b.vy -= PHYS.GRAVITY * dt;
 
-    // Gentle aerodynamic spin decay
-    const spinAirDecay = Math.exp(-0.55 * dt);
+    const spinAirDecay = Math.exp(-0.48 * dt);
     b.spinX *= spinAirDecay;
     b.spinY *= spinAirDecay;
     b.spinZ *= spinAirDecay;
   } else {
-    // === 2. PURE GRASS ROLLING PHYSICS ===
+    // === 2. REAL WATERED-TURF SKID-TO-ROLL PHYSICS ===
     b.y = R;
     b.vy = 0;
     const hSpeed = hypot2(b.vx, b.vz);
-    if (hSpeed > 0.03) {
-      // Smooth combined Coulomb + viscous turf deceleration (realistic crisp pass glide!)
-      const decel = PHYS.GRASS_ROLL_DECEL + PHYS.GRASS_VISCOUS * hSpeed;
-      const newSpeed = Math.max(0, hSpeed - decel * dt);
+    if (hSpeed > 0.025) {
+      // True contact-patch slip velocity (v - omega*R):
+      // Backspin (spinX < 0) creates authentic turf skid & check-up before transitioning smoothly into pure roll!
+      // Topspin (spinX > v/R) produces a realistic wet-turf forward skip!
+      const vSlip = hSpeed - b.spinX * R;
+      const slipDecel = clamp(vSlip * 0.28, -2.6, 3.8);
+
+      // Combined real turf rolling friction + light viscous grass drag + rolling air resistance
+      const baseDecel = PHYS.GRASS_ROLL_DECEL + PHYS.GRASS_VISCOUS * hSpeed + PHYS.GRASS_AIR_DRAG * hSpeed * hSpeed;
+      const totalDecel = Math.max(0.15, baseDecel + slipDecel);
+      const newSpeed = Math.max(0, hSpeed - totalDecel * dt);
       const ratio = newSpeed / hSpeed;
 
-      // Subtle grass-grip lateral curve from residual sidespin on rolling driven passes
+      // Subtle grass-grip lateral curve from residual sidespin on driven rolling passes
       let nx = b.vx * ratio;
       let nz = b.vz * ratio;
-      if (Math.abs(b.spinY) > 0.2) {
-        const lat = b.spinY * 0.009 * dt;
+      if (Math.abs(b.spinY) > 0.15) {
+        const lat = b.spinY * 0.0085 * dt;
         nx += nz * lat;
         nz -= nx * lat;
         const renorm = hypot2(nx, nz);
@@ -178,11 +182,11 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
 
       b.vx = nx;
       b.vz = nz;
-      // Align rolling spin smoothly to physical no-slip roll (v / R)
+      // Torque from turf friction drives angular velocity smoothly to exact no-slip roll (v / R)
       const targetRoll = newSpeed / R;
-      b.spinX += (targetRoll - b.spinX) * Math.min(1, 14 * dt);
-      b.spinY *= Math.exp(-3.6 * dt);
-      b.spinZ *= Math.exp(-4.2 * dt);
+      b.spinX += (targetRoll - b.spinX) * Math.min(1, 6.8 * dt);
+      b.spinY *= Math.exp(-3.2 * dt);
+      b.spinZ *= Math.exp(-4.0 * dt);
     } else {
       b.vx = 0;
       b.vz = 0;
@@ -205,28 +209,25 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
     b.y = R;
     if (b.vy < -PHYS.BOUNCE_DEAD_VY) {
       const impactVy = -b.vy;
-      // Smooth restitution curve tapering naturally near settle threshold
-      const restFactor = clamp((impactVy - PHYS.BOUNCE_DEAD_VY) / 2.2, 0.25, 1.0);
+      const restFactor = clamp((impactVy - PHYS.BOUNCE_DEAD_VY) / 2.0, 0.30, 1.0);
       b.vy = impactVy * PHYS.BOUNCE_RESTITUTION * restFactor;
 
       const hSpeed = hypot2(b.vx, b.vz);
       if (hSpeed > 0.15) {
         const dirX = b.vx / hSpeed;
         const dirZ = b.vz / hSpeed;
-        // Spin-bounce coupling:
-        // - Backspin (spinX < 0) checks/slows forward speed on bounce (soft lofted pass lands gently!)
-        // - Topspin (spinX > 0) kicks forward briskly off the grass!
-        const spinKick = clamp(b.spinX * 0.055, -2.4, 2.2);
-        const tangentDamp = 0.88;
+        // Authentic spin-bounce coupling on watered turf:
+        // - Backspin (spinX < 0) checks/slows forward speed on landing (soft lobbed passes sit nicely!)
+        // - Topspin (spinX > 0) zips forward off the wet grass!
+        const spinKick = clamp(b.spinX * 0.065, -2.6, 2.4);
+        const tangentDamp = 0.89;
         const newHSpeed = Math.max(0.05, hSpeed * tangentDamp + spinKick);
-        // Sidespin lateral grip kick on turf impact
         const sideKick = clamp(b.spinY * 0.045, -1.6, 1.6);
         b.vx = dirX * newHSpeed - dirZ * sideKick;
         b.vz = dirZ * newHSpeed + dirX * sideKick;
 
-        // Turf contact converts spin toward natural rolling spin
-        b.spinX = b.spinX * 0.45 + (newHSpeed / R) * 0.35;
-        b.spinY *= 0.62;
+        b.spinX = b.spinX * 0.42 + (newHSpeed / R) * 0.42;
+        b.spinY *= 0.65;
       } else {
         b.vx *= 0.78;
         b.vz *= 0.78;
@@ -234,7 +235,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
         b.spinY *= 0.5;
       }
 
-      if (impactVy > 2.2) {
+      if (impactVy > 2.0) {
         events.push({ type: 'bounce', impact: impactVy, x: b.x, z: b.z });
       }
     } else {
@@ -252,7 +253,6 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
     const sides = singleGoalPosX ? [1] : [-1, 1];
 
     if (inGoalNet) {
-      // Authentic loose cloth mesh net pocket: absorbs 95% of impact energy & drops ball cleanly inside goal!
       const signX = singleGoalPosX ? 1 : (Math.sign(b.x) || 1);
       const backNetX = signX * (halfLen + goalDepth - R);
       if (Math.abs(b.x) > Math.abs(backNetX)) {
@@ -262,7 +262,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
         b.vy *= 0.20;
         b.vz *= 0.25;
         b.netRipple = 1.0;
-        if (impSpd > 2.5) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
+        if (impSpd > 2.2) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
       }
       if (Math.abs(b.x) > halfLen) {
         if (Math.abs(b.z) > goalHalfW - R && Math.abs(prevZ) <= goalHalfW + 0.2) {
@@ -271,7 +271,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
           b.vz = -b.vz * 0.08;
           b.vx *= 0.32;
           b.netRipple = 1.0;
-          if (impSpd > 2.0) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
+          if (impSpd > 1.8) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
         }
         if (b.y > goalH - R) {
           const impSpd = Math.abs(b.vy);
@@ -279,7 +279,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
           b.vy = -Math.abs(b.vy) * 0.10;
           b.vx *= 0.42;
           b.netRipple = 1.0;
-          if (impSpd > 2.0) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
+          if (impSpd > 1.8) events.push({ type: 'net', speed: impSpd, x: b.x, y: b.y, z: b.z });
         }
       }
     } else {
@@ -287,7 +287,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
         const gx = side * halfLen;
         let hitCornerWeld = false;
 
-        // 4.0 Explicit 3D Top-Corner Post/Crossbar Weld Sphere Collision (prevents double-bounce!)
+        // 4.0 Explicit 3D Top-Corner Post/Crossbar Weld Sphere Collision
         for (const sz of [-1, 1]) {
           const pz = sz * goalHalfW;
           const dx = b.x - gx;
@@ -309,14 +309,14 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
               b.vz -= (1 + PHYS.POST_RESTITUTION) * vn * nz;
               b.spinX *= 0.4;
               b.spinY *= 0.4;
-              events.push({ type: 'post', part: 'post', side });
+              events.push({ type: 'post', part: 'post', side, x: b.x, y: b.y, z: b.z });
               hitCornerWeld = true;
             }
           }
         }
         if (hitCornerWeld) continue;
 
-        // 4a. Left & Right Vertical Goalposts (true 2D XZ circle-vs-circle cylinder collision!)
+        // 4a. Left & Right Vertical Goalposts
         if (b.y < goalH) {
           for (const sz of [-1, 1]) {
             const pz = sz * goalHalfW;
@@ -327,7 +327,6 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
             if (dist < minD && dist > 0.00001) {
               const nx = dx / dist;
               const nz = dz / dist;
-              // Push ball cleanly outside post cylinder
               b.x = gx + nx * (minD + 0.004);
               b.z = pz + nz * (minD + 0.004);
               const vn = b.vx * nx + b.vz * nz;
@@ -335,7 +334,6 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
                 const effRest = Math.max(PHYS.POST_RESTITUTION, Math.abs(vn) < 1.5 ? 0.82 : PHYS.POST_RESTITUTION);
                 b.vx -= (1 + effRest) * vn * nx;
                 b.vz -= (1 + effRest) * vn * nz;
-                // Subtle tangential spin kick off cylindrical post (authentic curl-in off woodwork!)
                 const spinTan = clamp(b.spinY * 0.04, -1.2, 1.2);
                 b.vx += -nz * spinTan;
                 b.vz += nx * spinTan;
@@ -346,7 +344,7 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
           }
         }
 
-        // 4b. Horizontal Crossbar (true 2D XY circle-vs-circle collision — supports authentic Bar-and-In!)
+        // 4b. Horizontal Crossbar
         if (Math.abs(b.z) < goalHalfW) {
           const dx = b.x - gx;
           const dy = b.y - goalH;
@@ -371,11 +369,10 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
           }
         }
 
-        // 4c. Exterior Goal Net Walls (prevents balls from passing through outside of side/back nets!)
+        // 4c. Exterior Goal Net Walls (prevents wide shots from entering through outside of net!)
         const beyondGoalLine = side > 0 ? b.x > gx + R : b.x < gx - R;
         const insideDepth = side > 0 ? b.x < gx + goalDepth + R : b.x > gx - goalDepth - R;
         if (beyondGoalLine && insideDepth && b.y < goalH + R) {
-          // Back net collision (from inside OR outside)
           const backX = gx + side * goalDepth;
           if (Math.abs(b.x - backX) < R && Math.abs(b.z) < goalHalfW) {
             const normalX = prevX < backX ? -1 : 1;
@@ -383,7 +380,6 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
             b.vx = -b.vx * PHYS.NET_RESTITUTION;
             b.netRipple = 1.0;
           }
-          // Side net exterior guard
           for (const sz of [-1, 1]) {
             const netZ = sz * goalHalfW;
             const wasOutside = sz > 0 ? prevZ >= netZ : prevZ <= netZ;
@@ -405,7 +401,6 @@ export function stepBallSubstep(b, dt, pitch, options = {}) {
 
 /**
  * Advance ball by full frame dt using automatic substepping (<= 4.5ms per substep).
- * Calls optional onSubstep(b, prevX, prevY, prevZ, subDt) after every substep for swept GK/goal/interception checks!
  */
 export function stepBallSubstepped(b, dt, pitch, options = {}, onSubstep = null) {
   sanitizeBallState(b);
@@ -427,40 +422,43 @@ export function stepBallSubstepped(b, dt, pitch, options = {}, onSubstep = null)
 }
 
 /**
- * Exact physical solver for a realistic GROUND PASS across grass!
- * Computes the exact initial speed required so a rolling pass covers `dist` meters under
- * Coulomb + viscous grass resistance and arrives cleanly at `arrivalSpeed` (m/s).
- * Also computes authentic subtle backspin (clean turf glide, zero bunny-hop!) and optional bend.
+ * Exact physical solver for a realistic GROUND PASS across watered stadium grass!
+ * Uses real watered-turf deceleration so short taps roll softly and full-power passes fizz crisply!
  */
 export function solveGroundPass(dist, power, passRating = 80, stylePassMult = 1.0, isThrough = false) {
   const d = clamp(safeNum(dist, 8), 1.5, 65);
   const pwr = clamp(safeNum(power, 0.45), 0.05, 1.0);
   const rating = clamp(safeNum(passRating, 80), 40, 99);
   const styleM = clamp(safeNum(stylePassMult, 1.0), 0.7, 1.3);
-  // Crisp FIFA/eFootball turf pass pacing: brisk arrival so tiki-taka feels snappy & responsive!
-  const ratingBonus = 0.96 + (rating / 100) * 0.12;
-  const arrivalSpeed = isThrough
-    ? clamp(5.4 + pwr * 3.8, 5.0, 9.4)
-    : clamp(4.2 + pwr * 3.5 + (d > 20 ? 0.9 : 0), 4.0, 8.4);
 
-  // Analytical energy integral of rolling deceleration (v0^2 = v_arr^2 + 2 * a_eff * d)
-  const avgDecel = PHYS.GRASS_ROLL_DECEL + PHYS.GRASS_VISCOUS * (arrivalSpeed + Math.sqrt(d) * 1.15);
+  // Power bar directly controls arrival crispness (soft 4.8 m/s short tap -> brisk 10.6 m/s driven switch!)
+  const ratingBonus = 0.96 + (rating / 100) * 0.10;
+  const arrivalSpeed = isThrough
+    ? clamp(5.4 + pwr * 4.4, 5.0, 10.0)
+    : clamp(4.6 + pwr * 5.2 + (d > 22 ? 0.9 : 0), 4.4, 10.6);
+
+  // Exact rolling energy integral calibrated to real watered turf (GRASS_ROLL_DECEL = 1.34)
+  const estAvgSpeed = arrivalSpeed + Math.sqrt(d) * 1.05;
+  const avgDecel =
+    PHYS.GRASS_ROLL_DECEL +
+    PHYS.GRASS_VISCOUS * estAvgSpeed +
+    PHYS.GRASS_AIR_DRAG * estAvgSpeed * estAvgSpeed * 0.65;
   let v0 = Math.sqrt(arrivalSpeed * arrivalSpeed + 2 * avgDecel * d);
 
-  const powerFeel = isThrough ? (0.95 + pwr * 0.13) : (0.94 + pwr * 0.11);
+  // Power bar scales feel smoothly & monotonically (light tap crisp tiki-taka; full hold driven laser!)
+  const powerFeel = isThrough ? (0.95 + pwr * 0.16) : (0.95 + pwr * 0.18);
   v0 = clamp(v0 * powerFeel * ratingBonus * styleM, 10.2, 30.5);
 
-  // Pure smooth grass roll (ZERO bunny-hop on short/medium passes!) + subtle driven backspin
-  const vy = d > 24 && pwr > 0.6 ? clamp((d - 22) * 0.03 * pwr, 0.05, 0.85) : 0.0;
-  const spinX = d > 12 ? -clamp(3.0 + pwr * 4.5, 2.0, 8.5) : (v0 / PHYS.BALL_RADIUS) * 0.7;
+  // Pure flat turf roll on short/medium passes; subtle driven backspin keeps long switches skimming flat!
+  const vy = d > 26 && pwr > 0.65 ? clamp((d - 24) * 0.022 * pwr, 0.04, 0.65) : 0.0;
+  const spinX = d > 14 && pwr > 0.45 ? -clamp(2.5 + pwr * 4.5, 2.0, 7.5) : (v0 / PHYS.BALL_RADIUS) * 0.82;
 
   return { speed: v0, vy, spinX };
 }
 
 /**
  * Iterative aerodynamic ballistic solver for LOFTED PASSES, CROSSES, CORNERS & SWITCHES!
- * Simulates actual drag + gravity + Magnus curve to find the launch velocity that drops the ball
- * right onto (targetX, targetZ) with realistic backspin check-up on the bounce!
+ * Calibrated for real 9.81 m/s^2 Earth gravity -> authentic broadcast hangtime & gentle backspin drop!
  */
 export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power, spinY = 0) {
   const pwr = clamp(safeNum(power, 0.55), 0.05, 1.0);
@@ -471,16 +469,16 @@ export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power,
   const dirX = rawDist > 0.01 ? dx / rawDist : 1;
   const dirZ = rawDist > 0.01 ? dz / rawDist : 0;
 
-  // Higher arc for longer cross-field switches & corners so ball clears defenders and drops cleanly!
-  const vy = clamp(6.8 + pwr * 4.2 + dist * 0.145, 6.4, 16.5);
-  const spinX = -clamp(4.5 + pwr * 4.5, 4.0, 9.5);
+  // Authentic Earth-gravity loft arc (4.8..12.8 m/s vertical launch -> realistic 1.1..2.4s hangtime!)
+  const vy = clamp(4.8 + pwr * 3.6 + dist * 0.105, 4.6, 12.8);
+  const spinX = -clamp(3.8 + pwr * 4.2, 3.2, 8.8);
 
   const approxT = (vy + Math.sqrt(vy * vy + 2 * PHYS.GRAVITY * Math.max(0, startY - PHYS.BALL_RADIUS))) / PHYS.GRAVITY;
-  let vx = (dx / Math.max(0.45, approxT)) * 1.12;
-  let vz = (dz / Math.max(0.45, approxT)) * 1.12;
+  let vx = (dx / Math.max(0.45, approxT)) * 1.18;
+  let vz = (dz / Math.max(0.45, approxT)) * 1.18;
 
-  // 12 damped exact substepped ballistic iterations -> converges to < 0.12m error under drag + Magnus + backspin float!
-  for (let iter = 0; iter < 12; iter++) {
+  // 14 damped exact substepped ballistic iterations -> < 0.12m landing accuracy under Earth gravity + drag + Magnus!
+  for (let iter = 0; iter < 14; iter++) {
     const hCur = hypot2(vx, vz);
     if (hCur > 36.0) {
       vx = (vx / hCur) * 36.0;
@@ -512,27 +510,27 @@ export function solveLoftedPass(startX, startY, startZ, targetX, targetZ, power,
     const errZ = targetZ - sim.z;
     if (hypot2(errX, errZ) < 0.12) break;
     const denom = Math.max(0.5, t);
-    vx += (errX / denom) * 0.62;
-    vz += (errZ / denom) * 0.62;
+    vx += (errX / denom) * 0.65;
+    vz += (errZ / denom) * 0.65;
   }
 
   const hSpd = hypot2(vx, vz);
-  const clampedSpd = clamp(hSpd, 7.0, 36.5);
+  const clampedSpd = clamp(hSpd, 6.5, 36.5);
   if (hSpd > 0.001) {
     vx = (vx / hSpd) * clampedSpd;
     vz = (vz / hSpd) * clampedSpd;
   } else {
-    vx = dirX * 12;
-    vz = dirZ * 12;
+    vx = dirX * 11;
+    vz = dirZ * 11;
   }
 
   return { vx, vy, vz, spinX, spinY };
 }
 
 /**
- * Iterative aerodynamic ballistic solver for PENALTY KICKS (and Free Kicks)!
- * Guarantees that a Sweet-Spot shot hits the EXACT (targetZ, targetY) reticle on the goal plane
- * even with quadratic air drag, gravity, and full 3D Magnus curve!
+ * Iterative aerodynamic ballistic solver for OPEN-PLAY SHOTS, FREE KICKS & PENALTY KICKS!
+ * Guarantees that your aimed corner + power bar height hits the EXACT (targetZ, targetY) on the goal plane
+ * even with real 9.81 m/s^2 gravity, quadratic air drag, topspin dip, and curling Magnus spin!
  */
 export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY, targetZ, speed, spinX = 0, spinY = 0) {
   const rawDx = safeNum(goalX - startX, 11);
@@ -540,22 +538,22 @@ export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY
   const dz = safeNum(targetZ - startZ, 0);
   const safeSpd = clamp(safeNum(speed, 22), 6.0, PHYS.MAX_BALL_SPEED - 1);
   const horizDist = Math.max(1.0, hypot2(dx, dz));
-  const approxT = horizDist / safeSpd;
+  const approxT = horizDist / Math.max(6.0, safeSpd * 0.88);
   const dy = safeNum(targetY - startY, 0.5);
 
   let vx = (dx / horizDist) * safeSpd;
   let vz = (dz / horizDist) * safeSpd;
-  let vy = clamp((dy + 0.5 * PHYS.GRAVITY * approxT * approxT) / approxT, -1.0, 14.5);
+  let vy = clamp((dy + 0.5 * PHYS.GRAVITY * approxT * approxT) / approxT, -2.5, 13.5);
 
   const dirSign = Math.sign(dx) || 1;
-  for (let iter = 0; iter < 4; iter++) {
+  for (let iter = 0; iter < 5; iter++) {
     const sim = {
-      x: startX, y: startY, z: startZ,
+      x: startX, y: Math.max(PHYS.BALL_RADIUS, startY), z: startZ,
       vx, vy, vz, spinX, spinY, spinZ: 0, netRipple: 0,
     };
     let t = 0;
     let crossed = false;
-    while (t < 2.6) {
+    while (t < 2.8) {
       const px = sim.x;
       const py = sim.y;
       const pz = sim.z;
@@ -568,12 +566,11 @@ export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY
         const errY = targetY - hitY;
         const errZ = targetZ - hitZ;
         const denom = Math.max(0.18, t);
-        vy = clamp(vy + (errY / denom) * 0.92, -1.0, 15.0);
-        vz += (errZ / denom) * 0.92;
-        // Maintain target horizontal speed closely
+        vy = clamp(vy + (errY / denom) * 0.90, -2.5, 14.0);
+        vz += (errZ / denom) * 0.90;
         const hNow = hypot2(vx, vz);
         if (hNow > 0.1) {
-          vx = dirSign * Math.sqrt(Math.max(16, speed * speed - Math.min(vz * vz, speed * speed * 0.72)));
+          vx = dirSign * Math.sqrt(Math.max(16, safeSpd * safeSpd - Math.min(vz * vz, safeSpd * safeSpd * 0.72)));
         }
         crossed = true;
         break;
@@ -587,16 +584,15 @@ export function solveBallisticShotToPlane(startX, startY, startZ, goalX, targetY
 
 /**
  * Exact shared forward trajectory predictor (used by Goalkeepers & AI pass receivers!).
- * Runs the EXACT same physics as the live simulation so predictions never drift!
  */
 export function predictGoalPlaneIntercept(ball, targetX, ownDir, maxTime = 1.45) {
   const sim = {
-    x: ball.x, y: ball.y, z: ball.z,
-    vx: ball.vx, vy: ball.vy, vz: ball.vz,
-    spinX: ball.spinX || 0, spinY: ball.spinY || 0, spinZ: 0, netRipple: 0,
+    x: safeNum(ball.x, 0), y: Math.max(PHYS.BALL_RADIUS, safeNum(ball.y, PHYS.BALL_RADIUS)), z: safeNum(ball.z, 0),
+    vx: safeNum(ball.vx, 0), vy: safeNum(ball.vy, 0), vz: safeNum(ball.vz, 0),
+    spinX: safeNum(ball.spinX, 0), spinY: safeNum(ball.spinY, 0), spinZ: 0, netRipple: 0,
   };
   const stepDt = 0.016;
-  const maxSteps = Math.ceil(maxTime / stepDt);
+  const maxSteps = Math.ceil(clamp(maxTime, 0.2, 3.0) / stepDt);
   for (let i = 1; i <= maxSteps; i++) {
     const px = sim.x;
     const py = sim.y;
@@ -616,9 +612,9 @@ export function predictGoalPlaneIntercept(ball, targetX, ownDir, maxTime = 1.45)
 }
 
 /**
- * Compute exact earliest point where a receiving player can intercept a moving ground/air pass!
+ * Compute exact earliest reachable point (y <= 2.15m) where a receiving player can intercept a moving ground/air pass!
  */
-export function predictPassInterceptPoint(ball, playerX, playerZ, playerMaxSpeed = 8.5, maxTime = 1.6) {
+export function predictPassInterceptPoint(ball, playerX, playerZ, playerMaxSpeed = 8.5, maxTime = 1.8) {
   const sim = {
     x: safeNum(ball.x, 0), y: Math.max(PHYS.BALL_RADIUS, safeNum(ball.y, PHYS.BALL_RADIUS)), z: safeNum(ball.z, 0),
     vx: safeNum(ball.vx, 0), vy: safeNum(ball.vy, 0), vz: safeNum(ball.vz, 0),
