@@ -3,7 +3,7 @@ node_modules/
 *.log
 .env
 
-# Android / Capacitor build artifacts (keep final OfficeFC26.apk only!)
+# Android / Capacitor build artifacts (keep public/downloads/OfficeFC26.apk for web/Render download!)
 mobile-www/
 android/
-OfficeFC26.apk
+/OfficeFC26.apk
