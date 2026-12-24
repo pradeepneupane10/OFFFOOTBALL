@@ -46,6 +46,28 @@ html, body {
   display: block;
 }
 
+/* Subtle broadcast stadium telephoto vignette for deeper cinematic contrast */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 64%, rgba(3, 8, 18, 0.36) 100%);
+}
+
+.apk-pill {
+  text-decoration: none;
+  background: linear-gradient(135deg, rgba(0, 245, 160, 0.22), rgba(56, 189, 248, 0.22)) !important;
+  border-color: rgba(0, 245, 160, 0.55) !important;
+  color: #e2fff5 !important;
+  font-weight: 800;
+  cursor: pointer;
+}
+.apk-pill:hover {
+  background: linear-gradient(135deg, rgba(0, 245, 160, 0.38), rgba(56, 189, 248, 0.34)) !important;
+}
+
 #nameplate-layer {
   position: fixed;
   inset: 0;

@@ -15,6 +15,14 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
+// Serve Android APK with proper MIME type so mobile browsers install cleanly!
+app.get('/downloads/OfficeFC26.apk', (_req, res) => {
+  const apkPath = path.join(ROOT_DIR, 'public', 'downloads', 'OfficeFC26.apk');
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="OfficeFC26.apk"');
+  res.sendFile(apkPath);
+});
+
 // Serve frontend static assets + shared engine + local Three.js & addons (works 100% offline!)
 app.use(express.static(path.join(ROOT_DIR, 'public')));
 app.use('/shared', express.static(path.join(ROOT_DIR, 'shared')));

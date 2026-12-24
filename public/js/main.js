@@ -51,6 +51,12 @@ class OfficeFCApp {
     });
 
     this._bindUI();
+    // Inside native Android APK: hide APK download button & enable eFootball Touch Controls automatically!
+    this.isNativeApp = Boolean(window.Capacitor?.isNativePlatform?.() || window.location.protocol === 'capacitor:');
+    if (this.isNativeApp) {
+      document.getElementById('btn-download-apk')?.classList.add('hidden');
+      this.mobileTouch.setEnabled(true);
+    }
     this._fetchNetworkInfo();
     this._renderMenuTeamSelectors();
     this._startMenuBackgroundDemo();
@@ -95,6 +101,9 @@ class OfficeFCApp {
   }
 
   _getPrimaryShareUrl() {
+    if (this.isNativeApp) {
+      return 'https://office-fc.onrender.com';
+    }
     // When hosted on Render or any public domain, always share the live browser URL!
     const host = window.location.hostname;
     const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0';
@@ -577,8 +586,15 @@ class OfficeFCApp {
   // === OFFICE WI-FI MULTIPLAYER (WEBSOCKETS) ===
   _connectWs(onOpen) {
     this._closeWs();
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}`);
+    let wsUrl;
+    if (this.isNativeApp) {
+      // Android APK connects seamlessly to the live OfficeFC 26 Render multiplayer server!
+      wsUrl = 'wss://office-fc.onrender.com';
+    } else {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsUrl = `${proto}//${window.location.host}`;
+    }
+    const ws = new WebSocket(wsUrl);
     this.ws = ws;
 
     ws.onopen = () => {

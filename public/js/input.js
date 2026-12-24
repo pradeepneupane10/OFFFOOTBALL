@@ -20,6 +20,10 @@ export class InputController {
     this.prevPadPause = false;
     this._lastMobileSwitchSeq = 0;
     this.gamepadConnectedName = null;
+    // Smooth analog keyboard steering vector (eliminates stiff 8-way 1990s grid snapping!)
+    this._smoothKbX = 0;
+    this._smoothKbZ = 0;
+    this._lastPollTime = performance.now();
 
     this._onKeyDown = (e) => {
       // Ignore keys when typing inside input fields / team editor!
@@ -106,6 +110,8 @@ export class InputController {
 
   poll() {
     if (!this.enabled) {
+      this._smoothKbX = 0;
+      this._smoothKbZ = 0;
       return {
         mx: 0,
         mz: 0,
@@ -119,17 +125,38 @@ export class InputController {
       };
     }
 
-    let mx = 0;
-    let mz = 0;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mx += 1;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mz -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mz += 1;
+    const nowMs = performance.now();
+    const pollDt = Math.min(0.05, Math.max(0.004, (nowMs - this._lastPollTime) / 1000));
+    this._lastPollTime = nowMs;
 
-    if (mx !== 0 && mz !== 0) {
+    let rawX = 0;
+    let rawZ = 0;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) rawX -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) rawX += 1;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) rawZ -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) rawZ += 1;
+
+    if (rawX !== 0 && rawZ !== 0) {
       const inv = 1 / Math.SQRT2;
-      mx *= inv;
-      mz *= inv;
+      rawX *= inv;
+      rawZ *= inv;
+    }
+
+    // Smooth analog keyboard steering ramp (carves fluid 360-deg football curves instead of rigid 45-deg snapping!)
+    const kbRate = (rawX === 0 && rawZ === 0) ? 24 : 16;
+    const kbBlend = 1 - Math.exp(-kbRate * pollDt);
+    this._smoothKbX += (rawX - this._smoothKbX) * kbBlend;
+    this._smoothKbZ += (rawZ - this._smoothKbZ) * kbBlend;
+    if (Math.hypot(this._smoothKbX, this._smoothKbZ) < 0.03 && rawX === 0 && rawZ === 0) {
+      this._smoothKbX = 0;
+      this._smoothKbZ = 0;
+    }
+    let mx = this._smoothKbX;
+    let mz = this._smoothKbZ;
+    const smMag = Math.hypot(mx, mz);
+    if (smMag > 1) {
+      mx /= smMag;
+      mz /= smMag;
     }
 
     let sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');

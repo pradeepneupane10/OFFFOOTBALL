@@ -1125,8 +1125,8 @@ export class FootballEngine {
     let tx, tz;
     if (bestTarget) {
       const rawDist = hypot2(bestTarget.x - player.x, bestTarget.z - player.z);
-      const roughTime = clamp(rawDist / (13 + rawDist * 0.45 + power * 6), 0.16, 1.35);
-      const leadMult = isThrough ? 0.88 : 0.32;
+      const roughTime = clamp(rawDist / (13.5 + rawDist * 0.45 + power * 6.5), 0.14, 1.30);
+      const leadMult = isThrough ? 0.94 : 0.46;
       const throughSpace = isThrough ? this.attackDir(player.team) * (2.6 + power * 5.2) : 0;
       tx = clamp(bestTarget.x + bestTarget.vx * roughTime * leadMult + throughSpace, -halfLen + 2.2, halfLen - 2.2);
       tz = clamp(bestTarget.z + bestTarget.vz * roughTime * leadMult, -halfWid + 1.8, halfWid - 1.8);
@@ -1361,8 +1361,9 @@ export class FootballEngine {
       targetZ = clamp(targetZ, Math.min(nearPostZ, 0), Math.max(nearPostZ, 0));
     }
 
-    const accError = (1 - player.shoot / 106) * (0.52 + power * 0.85);
-    const jitterZ = (Math.random() - 0.5) * accError * 1.85;
+    // Surgical shot accuracy: balanced elite strikers place corners accurately instead of wild RNG!
+    const accError = (1 - player.shoot / 108) * (0.24 + power * 0.46);
+    const jitterZ = (Math.random() - 0.5) * accError * 1.15;
     let aimTargetZ = targetZ + jitterZ;
 
     // Proven 4-quadrant direction-safe Magnus curve sign (bends INWARD into the corner for BOTH teams & halves!)
@@ -1742,14 +1743,29 @@ export class FootballEngine {
     if (isHumanControlled) {
       const inp = tc.input;
       const mag = hypot2(inp.mx, inp.mz);
-      if (mag > 0.08) {
+      const defending = this.ball.ownerId !== null && this.ball.ownerId !== p.id && this.getPlayer(this.ball.ownerId)?.team !== p.team;
+      const isJockey = defending && inp.finesse && !inp.sprint;
+      if (mag > 0.06) {
         const nx = inp.mx / Math.max(1, mag);
         const nz = inp.mz / Math.max(1, mag);
-        sprinting = inp.sprint && p.stamina > 0.08;
+        // Analog magnitude scaling: gentle tilt = slow close dribble, full tilt = brisk run!
+        const analogScale = clamp(0.32 + Math.min(1, mag) * 0.68, 0.32, 1.0);
+        sprinting = inp.sprint && p.stamina > 0.08 && mag > 0.45;
         const closeControl = inp.finesse && !sprinting && this.ball.ownerId === p.id;
-        const speed = this._getPlayerSpeed(p, sprinting) * (closeControl ? 0.72 : 1.0);
+        const speed = this._getPlayerSpeed(p, sprinting) * analogScale * (closeControl ? 0.72 : isJockey ? 0.76 : 1.0);
         desiredVx = nx * speed;
         desiredVz = nz * speed;
+      } else if (defending && inp.sprint) {
+        // eFootball 1-Button Smart Press (holding Sprint/Press without stick closes down ball carrier smoothly!)
+        const carrier = this.getPlayer(this.ball.ownerId);
+        if (carrier) {
+          const ownX = this.ownGoalX(p.team);
+          const pressX = carrier.x + Math.sign(ownX - carrier.x) * 0.85;
+          const pressMove = this._steerToward(p, pressX, carrier.z, true);
+          desiredVx = pressMove.vx * 0.92;
+          desiredVz = pressMove.vz * 0.92;
+          sprinting = pressMove.sprint;
+        }
       }
 
       // FIFA / eFootball Pass-Receive Auto-Meet Assist!
@@ -2860,6 +2876,8 @@ export class FootballEngine {
           passPreviewId: this.teamControl[0].passPreviewId,
           chargeAction: this.teamControl[0].chargeAction,
           charge: clamp(this.teamControl[0].chargeTime / 0.82, 0, 1),
+          aimX: +(this.teamControl[0].input.mx || 0).toFixed(2),
+          aimZ: +(this.teamControl[0].input.mz || 0).toFixed(2),
         },
         {
           activeId: this.teamControl[1].activeId,
@@ -2867,6 +2885,8 @@ export class FootballEngine {
           passPreviewId: this.teamControl[1].passPreviewId,
           chargeAction: this.teamControl[1].chargeAction,
           charge: clamp(this.teamControl[1].chargeTime / 0.82, 0, 1),
+          aimX: +(this.teamControl[1].input.mx || 0).toFixed(2),
+          aimZ: +(this.teamControl[1].input.mz || 0).toFixed(2),
         },
       ],
       ball: {

@@ -160,8 +160,12 @@ export class MobileTouchController {
       const dy = clientY - this._joyOrigin.y;
       const dist = Math.hypot(dx, dy);
       const clamped = Math.min(dist, this._joyMaxR);
-      const nx = dist > 4 ? (dx / dist) * (clamped / this._joyMaxR) : 0;
-      const ny = dist > 4 ? (dy / dist) * (clamped / this._joyMaxR) : 0;
+      // Smooth progressive analog curve (micro-dribble accuracy near center, full sprint at rim!)
+      const dead = 5;
+      const lin = dist > dead ? Math.min(1, (clamped - dead) / (this._joyMaxR - dead)) : 0;
+      const curved = Math.pow(lin, 1.15);
+      const nx = dist > dead ? (dx / dist) * curved : 0;
+      const ny = dist > dead ? (dy / dist) * curved : 0;
       this.state.mx = nx;
       this.state.mz = ny;
 
@@ -212,6 +216,7 @@ export class MobileTouchController {
       activePid = e.pointerId;
       el.setPointerCapture?.(e.pointerId);
       el.classList.add('pressed');
+      if (navigator.vibrate) navigator.vibrate(10);
       if (prop) this.state[prop] = true;
       if (latchProp) this.latched[latchProp] = true;
       if (extraDown) extraDown(e);

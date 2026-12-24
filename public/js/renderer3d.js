@@ -65,10 +65,10 @@ export class StadiumRenderer {
     this.scene.environmentIntensity = 0.56;
     pmrem.dispose();
 
-    // Cinematic Broadcast Telephoto Lens (FOV 34 deg — replaces wide 1990s arcade distortion!)
-    this.camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.5, 480);
+    // Cinematic Broadcast Dynamic Wide Lens (eFootball / EA FC matchday framing!)
+    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 480);
 
-    this.cameraModes = ['tele', 'coop', 'pro'];
+    this.cameraModes = ['dynamic', 'tele', 'coop', 'pro'];
     this.cameraModeIndex = 0;
     this.stadiumTime = 'night';
     this.myTeamIndex = 0;
@@ -144,9 +144,13 @@ export class StadiumRenderer {
     this.ledBannerTexture = null;
     this.ledGoalTimer = 0;
 
-    // Active player, pass-target preview, next-switch & opponent ground rings
+    // Active player, live aim/power beam, pass-target preview, next-switch & opponent ground rings
     this.activeRing = null;
     this.activeArrow = null;
+    this.aimBeamGroup = null;
+    this.aimBeamShaft = null;
+    this.aimBeamTip = null;
+    this.aimBeamMat = null;
     this.passTargetRing = null;
     this.passTargetInner = null;
     this.nextSwitchRing = null;
@@ -310,7 +314,9 @@ export class StadiumRenderer {
 
   getCameraModeLabel() {
     const m = this.cameraModes[this.cameraModeIndex];
-    return m === 'tele' ? 'Broadcast Tele' : m === 'coop' ? 'Co-op Wide' : 'End-to-End Pro';
+    if (m === 'dynamic') return 'Dynamic Wide';
+    if (m === 'tele') return 'Broadcast Tele';
+    return m === 'coop' ? 'Co-op Wide' : 'End-to-End Pro';
   }
 
   triggerCameraShake(amount = 0.55) {
@@ -678,14 +684,14 @@ export class StadiumRenderer {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Opposing Cool Stadium Floodlight Fill (creates iconic double-lit broadcast look!)
-    this.fillLight = new THREE.DirectionalLight(0xbadbff, 0.75);
-    this.fillLight.position.set(-42, 48, -32);
+    // Opposing Cool Stadium Floodlight Fill (sculpts 3D form across shadow side!)
+    this.fillLight = new THREE.DirectionalLight(0x9ac8ff, 0.65);
+    this.fillLight.position.set(-42, 42, -32);
     this.scene.add(this.fillLight);
 
-    // Subtle Rim Backlight separating players & hair crisply from the turf!
-    this.rimLight = new THREE.DirectionalLight(0xd9ecff, 0.45);
-    this.rimLight.position.set(-22, 26, 46);
+    // Dramatic Stadium Rim Backlight carving crisp silver-white highlights on players & grass!
+    this.rimLight = new THREE.DirectionalLight(0xdceeff, 1.45);
+    this.rimLight.position.set(-18, 22, -48);
     this.scene.add(this.rimLight);
 
     this._applyLightingMood();
@@ -695,30 +701,31 @@ export class StadiumRenderer {
     const isDay = this.stadiumTime === 'day';
     if (isDay) {
       this.scene.background = new THREE.Color(0x6eb3ec);
-      this.scene.fog = new THREE.FogExp2(0x8ec4ed, 0.0024);
+      this.scene.fog = new THREE.FogExp2(0x8ec4ed, 0.0026);
       this.scene.environmentIntensity = 0.72;
-      this.renderer.toneMappingExposure = 1.10;
+      this.renderer.toneMappingExposure = 1.12;
       this.hemiLight.color.setHex(0xdff2ff);
-      this.hemiLight.groundColor.setHex(0x2a5629);
-      this.hemiLight.intensity = 0.88;
+      this.hemiLight.groundColor.setHex(0x224a21);
+      this.hemiLight.intensity = 0.78;
       this.sunLight.color.setHex(0xfff4d8);
-      this.sunLight.intensity = 2.05;
+      this.sunLight.intensity = 2.35;
       this.fillLight.color.setHex(0x9ed0ff);
-      this.fillLight.intensity = 0.55;
-      this.rimLight.intensity = 0.35;
+      this.fillLight.intensity = 0.52;
+      this.rimLight.intensity = 0.75;
     } else {
-      this.scene.background = new THREE.Color(0x0b172c);
-      this.scene.fog = new THREE.FogExp2(0x0e1d36, 0.0028);
-      this.scene.environmentIntensity = 0.58;
-      this.renderer.toneMappingExposure = 1.08;
-      this.hemiLight.color.setHex(0x9bc5ff);
-      this.hemiLight.groundColor.setHex(0x1b4220);
-      this.hemiLight.intensity = 0.74;
-      this.sunLight.color.setHex(0xfcfdff);
-      this.sunLight.intensity = 1.92;
-      this.fillLight.color.setHex(0x9cc8ff);
-      this.fillLight.intensity = 0.78;
-      this.rimLight.intensity = 0.52;
+      // Dramatic UEFA Champions League Night Broadcast Atmosphere (rich shadows + crisp floodlight rim!)
+      this.scene.background = new THREE.Color(0x07101f);
+      this.scene.fog = new THREE.FogExp2(0x091529, 0.0048);
+      this.scene.environmentIntensity = 0.52;
+      this.renderer.toneMappingExposure = 1.16;
+      this.hemiLight.color.setHex(0x88b8ff);
+      this.hemiLight.groundColor.setHex(0x133317);
+      this.hemiLight.intensity = 0.54;
+      this.sunLight.color.setHex(0xfffaf0);
+      this.sunLight.intensity = 2.38;
+      this.fillLight.color.setHex(0x84b6ff);
+      this.fillLight.intensity = 0.62;
+      this.rimLight.intensity = 1.48;
     }
     for (const beam of this.floodlightBeams) {
       beam.visible = !isDay;
@@ -891,6 +898,33 @@ export class StadiumRenderer {
     this.activeArrow.rotation.x = -Math.PI / 2;
     this.activeArrow.position.y = 0.035;
     this.scene.add(this.activeArrow);
+
+    // LIVE 3D EA FC / eFootball ON-PITCH AIM & POWER BEAM (surgical pass/through/shot aim feedback!)
+    this.aimBeamGroup = new THREE.Group();
+    this.aimBeamMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5a0,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const shaftGeo = new THREE.PlaneGeometry(1.0, 0.16);
+    shaftGeo.translate(0.5, 0, 0);
+    this.aimBeamShaft = new THREE.Mesh(shaftGeo, this.aimBeamMat);
+    this.aimBeamShaft.rotation.x = -Math.PI / 2;
+    this.aimBeamGroup.add(this.aimBeamShaft);
+
+    const tipShape = new THREE.Shape();
+    tipShape.moveTo(0.58, 0);
+    tipShape.lineTo(0, 0.28);
+    tipShape.lineTo(0, -0.28);
+    tipShape.closePath();
+    this.aimBeamTip = new THREE.Mesh(new THREE.ShapeGeometry(tipShape), this.aimBeamMat);
+    this.aimBeamTip.rotation.x = -Math.PI / 2;
+    this.aimBeamGroup.add(this.aimBeamTip);
+    this.aimBeamGroup.position.y = 0.042;
+    this.aimBeamGroup.visible = false;
+    this.scene.add(this.aimBeamGroup);
 
     // LIVE PASS TARGET LOCK RING (Shows clearly WHICH teammate will receive your pass!)
     this.passTargetRing = new THREE.Mesh(
@@ -1114,11 +1148,11 @@ export class StadiumRenderer {
     const ctx = c.getContext('2d');
     const rand = mulberry32(1337);
 
-    // Deep natural UEFA broadcast stadium turf tones (replaces flat neon arcade green!)
+    // Deep rich UEFA broadcast emerald stadium turf (eliminates flat arcade green!)
     const stripes = 18;
     const sw = W / stripes;
     for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? '#2b6b30' : '#235c28';
+      ctx.fillStyle = i % 2 === 0 ? '#245e29' : '#1c4d21';
       ctx.fillRect(i * sw, 0, sw + 1, H);
     }
 
@@ -1126,17 +1160,17 @@ export class StadiumRenderer {
     const hStripes = 10;
     const sh = H / hStripes;
     for (let j = 0; j < hStripes; j++) {
-      ctx.fillStyle = j % 2 === 0 ? 'rgba(255, 255, 255, 0.022)' : 'rgba(0, 0, 0, 0.022)';
+      ctx.fillStyle = j % 2 === 0 ? 'rgba(255, 255, 255, 0.028)' : 'rgba(0, 0, 0, 0.028)';
       ctx.fillRect(0, j * sh, W, sh + 1);
     }
 
-    // Organic lush grass-blade grain & tonal clumps
-    for (let i = 0; i < 24000; i++) {
+    // Dense organic lush grass-blade micro-grain & subtle tonal turf clumps
+    for (let i = 0; i < 48000; i++) {
       const gx = rand() * W;
       const gy = rand() * H;
       const light = rand() > 0.48;
-      ctx.fillStyle = light ? 'rgba(140, 210, 110, 0.048)' : 'rgba(12, 38, 16, 0.062)';
-      ctx.fillRect(gx, gy, 1.5 + rand() * 3.5, 1.5 + rand() * 2.5);
+      ctx.fillStyle = light ? 'rgba(135, 205, 102, 0.056)' : 'rgba(8, 28, 12, 0.072)';
+      ctx.fillRect(gx, gy, 1.4 + rand() * 3.2, 1.4 + rand() * 2.4);
     }
 
     const marginX = 76;
@@ -1190,7 +1224,7 @@ export class StadiumRenderer {
     const rctx = rc.getContext('2d');
     const rsw = 512 / stripes;
     for (let i = 0; i < stripes; i++) {
-      const val = i % 2 === 0 ? 198 : 226; // 0.77 vs 0.89 roughness -> silky floodlight stripe sheen!
+      const val = i % 2 === 0 ? 166 : 224; // Crisp angled floodlight dew-sheen across mowed grass stripes!
       rctx.fillStyle = `rgb(${val},${val},${val})`;
       rctx.fillRect(i * rsw, 0, rsw + 1, 256);
     }
@@ -1245,36 +1279,37 @@ export class StadiumRenderer {
 
     const rows = 20;
     const rowH = 512 / rows;
-    const skinTones = ['#d8a984', '#c58f6a', '#e6be9a', '#8d5d3f', '#b57d59', '#f0cfb2'];
-    const darkCoats = ['#111827', '#1e293b', '#273142', '#172033', '#2d3748', '#0f172a', '#374151', '#1c2434'];
+    const skinTones = ['#9d7a60', '#8d684f', '#ab866b', '#6d4b36', '#845e46', '#b29076'];
+    const darkCoats = ['#0b1220', '#111827', '#162033', '#1c2536', '#0e1726', '#1e293b', '#141c2c', '#232e42'];
 
     const colA = new THREE.Color(teamA.primaryColor);
     const colB = new THREE.Color(teamB.primaryColor);
-    const jerseyA = `#${colA.clone().lerp(new THREE.Color('#182232'), 0.25).getHexString()}`;
-    const jerseyB = `#${colB.clone().lerp(new THREE.Color('#182232'), 0.25).getHexString()}`;
+    // Atmospheric floodlit evening crowd tones (eliminates bright neon polka-dot wallpaper look!)
+    const jerseyA = `#${colA.clone().lerp(new THREE.Color('#0f172a'), 0.52).getHexString()}`;
+    const jerseyB = `#${colB.clone().lerp(new THREE.Color('#0f172a'), 0.52).getHexString()}`;
 
     const aisleXs = [128, 340, 512, 684, 896];
     const isNearAisle = (x) => aisleXs.some((ax) => Math.abs(x - ax) < 16);
 
     for (let r = 0; r < rows; r++) {
       const yTop = r * rowH;
-      ctx.fillStyle = r % 2 === 0 ? '#141f31' : '#101a2a';
+      ctx.fillStyle = r % 2 === 0 ? '#0d1524' : '#0a111e';
       ctx.fillRect(0, yTop, 1024, rowH);
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      ctx.fillRect(0, yTop, 1024, 3);
+      ctx.fillStyle = 'rgba(0,0,0,0.68)';
+      ctx.fillRect(0, yTop, 1024, 4);
 
       for (const ax of aisleXs) {
-        ctx.fillStyle = '#253247';
+        ctx.fillStyle = '#1b2537';
         ctx.fillRect(ax - 13, yTop, 26, rowH);
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.36)';
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.24)';
         ctx.fillRect(ax - 12, yTop + rowH - 3, 24, 2);
       }
 
       const fanStep = 7.6;
       for (let x = 5; x < 1019; x += fanStep) {
         if (isNearAisle(x)) continue;
-        if (rand() < 0.07) {
-          ctx.fillStyle = '#1d2d44';
+        if (rand() < 0.09) {
+          ctx.fillStyle = '#142033';
           ctx.fillRect(x - 3, yTop + 7, 6, rowH - 9);
           continue;
         }
@@ -1283,17 +1318,17 @@ export class StadiumRenderer {
         const roll = rand();
         let shirtCol;
         if (primaryBias === 1) {
-          shirtCol = roll < 0.45 ? jerseyA : roll < 0.55 ? '#dbe4ee' : darkCoats[(rand() * darkCoats.length) | 0];
+          shirtCol = roll < 0.26 ? jerseyA : roll < 0.30 ? '#64748b' : darkCoats[(rand() * darkCoats.length) | 0];
         } else if (primaryBias === 2) {
-          shirtCol = roll < 0.45 ? jerseyB : roll < 0.55 ? '#dbe4ee' : darkCoats[(rand() * darkCoats.length) | 0];
+          shirtCol = roll < 0.26 ? jerseyB : roll < 0.30 ? '#64748b' : darkCoats[(rand() * darkCoats.length) | 0];
         } else {
           shirtCol =
-            roll < 0.24
+            roll < 0.14
               ? jerseyA
-              : roll < 0.42
+              : roll < 0.24
               ? jerseyB
-              : roll < 0.50
-              ? '#cfd9e6'
+              : roll < 0.28
+              ? '#58677d'
               : darkCoats[(rand() * darkCoats.length) | 0];
         }
 
@@ -1548,10 +1583,10 @@ export class StadiumRenderer {
       new THREE.MeshStandardMaterial({
         map: albedoTex,
         normalMap: this.turfNormalMap,
-        normalScale: new THREE.Vector2(0.45, 0.45),
+        normalScale: new THREE.Vector2(0.72, 0.72),
         roughnessMap: roughTex,
-        roughness: 0.96,
-        metalness: 0.02,
+        roughness: 0.92,
+        metalness: 0.03,
       })
     );
     const pitchPlane = new THREE.Mesh(pitchGeo, pitchMat);
@@ -2399,13 +2434,13 @@ export class StadiumRenderer {
 
     // ==================== RIGHT HALF (256..512): BACK & SIDES OF SKULL ====================
     if (hairStyle !== 'bald') {
-      const fadeGrad = ctx.createLinearGradient(0, 60, 0, 385);
+      const fadeGrad = ctx.createLinearGradient(0, 0, 0, 415);
       fadeGrad.addColorStop(0.0, hairHex);
-      fadeGrad.addColorStop(0.58, hairHex);
-      fadeGrad.addColorStop(0.80, 'rgba(20, 14, 10, 0.34)');
+      fadeGrad.addColorStop(0.66, hairHex);
+      fadeGrad.addColorStop(0.86, 'rgba(18, 12, 8, 0.44)');
       fadeGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = fadeGrad;
-      ctx.fillRect(258, 0, 254, 385);
+      ctx.fillRect(256, 0, 256, 415);
     }
 
     const tex = new THREE.CanvasTexture(c);
@@ -2682,11 +2717,11 @@ export class StadiumRenderer {
     const matJerseyTorso = new THREE.MeshStandardMaterial({
       map: jerseyTex,
       normalMap: this.clothNormalMap,
-      normalScale: clothNormScale,
+      normalScale: new THREE.Vector2(0.54, 0.54),
       aoMap: this.kitAoMap || null,
-      aoMapIntensity: 0.72,
+      aoMapIntensity: 0.86,
       vertexColors: true,
-      roughness: 0.64,
+      roughness: 0.74,
       metalness: 0.02,
     });
     const matArmUV = new THREE.MeshStandardMaterial({
@@ -3495,6 +3530,7 @@ export class StadiumRenderer {
 
     this.activeRing.visible = false;
     this.activeArrow.visible = false;
+    if (this.aimBeamGroup) this.aimBeamGroup.visible = false;
     this.passTargetRing.visible = false;
     this.passTargetInner.visible = false;
     this.nextSwitchRing.visible = false;
@@ -3554,7 +3590,29 @@ export class StadiumRenderer {
         this.activeRing.position.set(entry.interp.x, 0.03, entry.interp.z);
         this.activeArrow.visible = true;
         this.activeArrow.position.set(entry.interp.x, 0.035, entry.interp.z);
-        this.activeArrow.rotation.z = -entry.interp.facing;
+        const hasAim = Math.hypot(myCtrl.aimX || 0, myCtrl.aimZ || 0) > 0.12;
+        const aimAngle = hasAim ? Math.atan2(myCtrl.aimZ, myCtrl.aimX) : entry.interp.facing;
+        this.activeArrow.rotation.z = -aimAngle;
+
+        // Live 3D On-Pitch Aim & Power Trajectory Beam while holding ball or charging a kick!
+        if (this.aimBeamGroup && snapshot.mode !== 'penalty' && (b.ownerId === p.id || (myCtrl.chargeAction && (myCtrl.charge || 0) > 0.02))) {
+          const charging = Boolean(myCtrl.chargeAction && (myCtrl.charge || 0) > 0.02);
+          const ch = myCtrl.charge || 0;
+          const beamLen = charging ? 2.2 + ch * 11.5 : 1.75;
+          let beamCol = 0x00f5a0;
+          if (myCtrl.chargeAction === 'pass') beamCol = 0x38f2ff;
+          else if (myCtrl.chargeAction === 'through') beamCol = 0xa855f7;
+          else if (myCtrl.chargeAction === 'lob') beamCol = 0xfacc15;
+          else if (myCtrl.chargeAction === 'shoot') beamCol = ch > 0.88 ? 0xff4d6d : ch > 0.68 ? 0xfacc15 : 0x00f5a0;
+
+          this.aimBeamMat.color.setHex(beamCol);
+          this.aimBeamMat.opacity = charging ? 0.82 : 0.34;
+          this.aimBeamGroup.visible = true;
+          this.aimBeamGroup.position.set(entry.interp.x, 0.042, entry.interp.z);
+          this.aimBeamGroup.rotation.y = -aimAngle;
+          this.aimBeamShaft.scale.set(beamLen, charging ? 1.25 : 0.8, 1);
+          this.aimBeamTip.position.set(beamLen, 0, 0);
+        }
       } else if (isPassTarget) {
         const pulse = 1.0 + Math.sin(nowSec * 7.5) * 0.08;
         this.passTargetRing.visible = true;
@@ -3685,6 +3743,7 @@ export class StadiumRenderer {
 
       this.activeRing.visible = false;
       this.activeArrow.visible = false;
+      if (this.aimBeamGroup) this.aimBeamGroup.visible = false;
       this.passTargetRing.visible = false;
       this.passTargetInner.visible = false;
       this.nextSwitchRing.visible = false;
@@ -3862,8 +3921,8 @@ export class StadiumRenderer {
       const attackDir = (this.myTeamIndex === 0 ? 1 : -1) * (snapshot.half === 1 ? 1 : -1);
       desiredLook.set(bx + attackDir * 10, 0.85, bz * 0.6);
       desiredPos.set(bx - attackDir * 29, 17.0, bz * 0.72);
-    } else {
-      // Broadcast Telephoto (EA SPORTS FC / Premier League live TV camera!)
+    } else if (mode === 'tele') {
+      // Classic High Broadcast Telephoto
       const lookAheadX = Math.max(-6, Math.min(6, snapshot.ball.vx * 0.22));
       const lookAheadZ = Math.max(-3, Math.min(3, snapshot.ball.vz * 0.14));
       const lookX = Math.max(-halfLen * 0.78, Math.min(halfLen * 0.78, bx * 0.84 + lookAheadX));
@@ -3871,6 +3930,15 @@ export class StadiumRenderer {
       const boxZoom = Math.max(0, (Math.abs(bx) - halfLen * 0.45) / (halfLen * 0.55)) * 5.2;
       desiredLook.set(lookX, 0.65, lookZ);
       desiredPos.set(lookX * 0.92, 24.8 - boxZoom * 0.55, lookZ + 37.5 - boxZoom);
+    } else {
+      // Dynamic Wide (Modern eFootball / EA SPORTS FC default broadcast camera -> big crisp players & dramatic depth!)
+      const lookAheadX = Math.max(-6.5, Math.min(6.5, snapshot.ball.vx * 0.25));
+      const lookAheadZ = Math.max(-3.2, Math.min(3.2, snapshot.ball.vz * 0.15));
+      const lookX = Math.max(-halfLen * 0.84, Math.min(halfLen * 0.84, bx * 0.88 + lookAheadX));
+      const lookZ = bz * 0.60 + lookAheadZ;
+      const boxZoom = Math.max(0, (Math.abs(bx) - halfLen * 0.42) / (halfLen * 0.58)) * 4.2;
+      desiredLook.set(lookX, 0.85, lookZ);
+      desiredPos.set(lookX * 0.94, 15.8 - boxZoom * 0.42, lookZ + 25.4 - boxZoom * 0.85);
     }
 
     if (this._snapCameraNext) {

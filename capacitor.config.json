@@ -1,0 +1,13 @@
+{
+  "appId": "com.officefc.game",
+  "appName": "OfficeFC 26",
+  "webDir": "mobile-www",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#07101f",
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

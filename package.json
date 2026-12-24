@@ -5,7 +5,9 @@
   "type": "module",
   "main": "server/index.js",
   "scripts": {
-    "start": "node server/index.js"
+    "start": "node server/index.js",
+    "build:mobile-web": "node tools/build_mobile_web.mjs",
+    "cap:sync": "node tools/build_mobile_web.mjs && npx cap sync android"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -14,5 +16,10 @@
     "express": "^4.21.2",
     "three": "^0.170.0",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/cli": "^6.2.4",
+    "@capacitor/core": "^6.2.4"
   }
 }
